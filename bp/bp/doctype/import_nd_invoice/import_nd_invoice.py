@@ -64,7 +64,7 @@ from datetime import date, datetime
 import frappe
 from frappe import _
 from frappe.model.document import Document
-from frappe.utils import flt
+from frappe.utils import flt, getdate
 
 # Headers as the ND export writes them; COLUMN_MAP (matched case-insensitively) is built from them.
 TEMPLATE_COLUMNS = [
@@ -165,7 +165,16 @@ class ImportNDInvoice(Document):
 			frappe.throw(_("Configure a Placeholder Item for imports in BP Settings before submitting."))
 
 		problems = []
+		# From the ND6 cut-over on, ND invoices come in per item through Import ND6 Sales (HT-238); a placeholder invoice
+		# for the same sale would book the revenue twice once the per-item one arrives.
+		cutover = frappe.db.get_single_value("BP Settings", "nd6_cutover_date")
 		for row in self.rows:
+			if cutover and row.invoice_date and getdate(row.invoice_date) >= getdate(cutover):
+				problems.append(
+					_("Row {0}: {1} is dated on or after the ND6 cut-over ({2}); import it with Import ND6 Sales").format(
+						row.idx, row.nd_invoice_no, cutover
+					)
+				)
 			if not row.resolved_customer:
 				problems.append(
 					_("Row {0}: no Customer found with Customer in ND (custom_nd_code) = {1}").format(

@@ -1,0 +1,142 @@
+{
+ "actions": [],
+ "creation": "2026-11-30 14:00:00",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "status",
+  "nd_no",
+  "nd_date",
+  "customer_code",
+  "customer",
+  "customer_name",
+  "salesman_code",
+  "sales_person",
+  "lines",
+  "nd_qty",
+  "nd_total",
+  "erp_total",
+  "erp_document",
+  "message"
+ ],
+ "fields": [
+  {
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "label": "Status",
+   "options": "Baru\nSudah ada\nBerubah di ND6\nDilewati\nDitahan",
+   "in_list_view": 1,
+   "columns": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "nd_no",
+   "fieldtype": "Data",
+   "label": "No Invoice ND6",
+   "in_list_view": 1,
+   "columns": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "nd_date",
+   "fieldtype": "Date",
+   "label": "Tanggal",
+   "read_only": 1,
+   "in_list_view": 1,
+   "columns": 1
+  },
+  {
+   "fieldname": "customer_code",
+   "fieldtype": "Data",
+   "label": "Kode Customer ND6",
+   "read_only": 1
+  },
+  {
+   "fieldname": "customer",
+   "fieldtype": "Link",
+   "options": "Customer",
+   "label": "Customer",
+   "in_list_view": 1,
+   "columns": 2,
+   "description": "Dari Customer in ND; pilih bila kosong"
+  },
+  {
+   "fieldname": "customer_name",
+   "fieldtype": "Data",
+   "label": "Nama Customer",
+   "fetch_from": "customer.customer_name",
+   "read_only": 1
+  },
+  {
+   "fieldname": "salesman_code",
+   "fieldtype": "Data",
+   "label": "Salesman ND6",
+   "read_only": 1,
+   "in_list_view": 1,
+   "columns": 1
+  },
+  {
+   "fieldname": "sales_person",
+   "fieldtype": "Link",
+   "options": "Sales Person",
+   "label": "Sales Person",
+   "in_list_view": 1,
+   "columns": 1,
+   "description": "Dari ND Salesman Code; pilih bila kosong"
+  },
+  {
+   "fieldname": "lines",
+   "fieldtype": "Int",
+   "label": "Baris",
+   "read_only": 1
+  },
+  {
+   "fieldname": "nd_qty",
+   "fieldtype": "Float",
+   "label": "Qty (PCS)",
+   "read_only": 1
+  },
+  {
+   "fieldname": "nd_total",
+   "fieldtype": "Currency",
+   "label": "Total ND6",
+   "read_only": 1,
+   "in_list_view": 1,
+   "columns": 1
+  },
+  {
+   "fieldname": "erp_total",
+   "fieldtype": "Currency",
+   "label": "Total Hicom",
+   "read_only": 1
+  },
+  {
+   "fieldname": "erp_document",
+   "fieldtype": "Data",
+   "label": "Sales Invoice",
+   "read_only": 1,
+   "description": "Teks, bukan Link: batch tidak boleh menghalangi pembatalan invoice"
+  },
+  {
+   "fieldname": "message",
+   "fieldtype": "Small Text",
+   "label": "Keterangan",
+   "read_only": 1,
+   "in_list_view": 1,
+   "columns": 2
+  }
+ ],
+ "links": [],
+ "modified": "2026-11-30 22:30:00.000000",
+ "modified_by": "Administrator",
+ "module": "BP",
+ "name": "Import ND6 Sales Row",
+ "owner": "Administrator",
+ "row_format": "Dynamic",
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "istable": 1,
+ "editable_grid": 1,
+ "permissions": []
+}

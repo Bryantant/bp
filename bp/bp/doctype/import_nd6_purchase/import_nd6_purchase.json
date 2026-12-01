@@ -1,0 +1,187 @@
+{
+ "actions": [],
+ "creation": "2026-11-30 14:00:00",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "file",
+  "read_button",
+  "column_break_head",
+  "supplier",
+  "from_date",
+  "to_date",
+  "job_status",
+  "summary_section",
+  "total_documents",
+  "total_lines",
+  "column_break_sum",
+  "total_nd",
+  "total_erp",
+  "warnings",
+  "rows_section",
+  "rows",
+  "amended_from"
+ ],
+ "fields": [
+  {
+   "fieldname": "file",
+   "fieldtype": "Attach",
+   "label": "File Export ND6",
+   "reqd": 1,
+   "description": "Export Pembelian dari ND6. Satu Purchase Invoice dengan stok per GRN."
+  },
+  {
+   "fieldname": "read_button",
+   "fieldtype": "Button",
+   "label": "Baca File"
+  },
+  {
+   "fieldname": "column_break_head",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "supplier",
+   "fieldtype": "Link",
+   "options": "Supplier",
+   "label": "Supplier (BP Settings)",
+   "read_only": 1
+  },
+  {
+   "fieldname": "from_date",
+   "fieldtype": "Date",
+   "label": "Dari Tanggal",
+   "in_list_view": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "to_date",
+   "fieldtype": "Date",
+   "label": "Sampai Tanggal",
+   "in_list_view": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "job_status",
+   "fieldtype": "Data",
+   "label": "Status Proses",
+   "no_copy": 1,
+   "in_list_view": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "summary_section",
+   "fieldtype": "Section Break",
+   "label": "Ringkasan"
+  },
+  {
+   "fieldname": "total_documents",
+   "fieldtype": "Int",
+   "label": "Jumlah Dokumen",
+   "read_only": 1
+  },
+  {
+   "fieldname": "total_lines",
+   "fieldtype": "Int",
+   "label": "Jumlah Baris File",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_sum",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "total_nd",
+   "fieldtype": "Currency",
+   "label": "Total ND6",
+   "read_only": 1
+  },
+  {
+   "fieldname": "total_erp",
+   "fieldtype": "Currency",
+   "label": "Total Hicom",
+   "read_only": 1
+  },
+  {
+   "fieldname": "warnings",
+   "fieldtype": "Long Text",
+   "label": "Peringatan",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "rows_section",
+   "fieldtype": "Section Break",
+   "label": "Dokumen",
+   "description": "Tempat staging: dokumen Ditahan paling atas. Lengkapi kolom yang bisa diisi pada baris Ditahan, lalu Save untuk cek ulang. Submit membuat dokumen untuk semua baris Baru."
+  },
+  {
+   "fieldname": "rows",
+   "fieldtype": "Table",
+   "label": "Dokumen",
+   "options": "Import ND6 Purchase Row"
+  },
+  {
+   "fieldname": "amended_from",
+   "fieldtype": "Link",
+   "label": "Amended From",
+   "no_copy": 1,
+   "options": "Import ND6 Purchase",
+   "print_hide": 1,
+   "read_only": 1
+  }
+ ],
+ "links": [],
+ "modified": "2026-11-30 22:30:00.000000",
+ "modified_by": "Administrator",
+ "module": "BP",
+ "name": "Import ND6 Purchase",
+ "owner": "Administrator",
+ "row_format": "Dynamic",
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "autoname": "IND6PI-.YYYY.-.#####",
+ "naming_rule": "Expression (old style)",
+ "is_submittable": 1,
+ "track_changes": 1,
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "report": 1,
+   "export": 1,
+   "print": 1,
+   "create": 1,
+   "write": 1,
+   "delete": 1,
+   "email": 1,
+   "share": 1,
+   "submit": 1,
+   "cancel": 1,
+   "amend": 1
+  },
+  {
+   "role": "Accounts Manager",
+   "read": 1,
+   "report": 1,
+   "export": 1,
+   "print": 1,
+   "create": 1,
+   "write": 1,
+   "delete": 1,
+   "email": 1,
+   "share": 1,
+   "submit": 1,
+   "cancel": 1,
+   "amend": 1
+  },
+  {
+   "role": "Accounts User",
+   "read": 1,
+   "report": 1,
+   "export": 1,
+   "print": 1
+  }
+ ],
+ "description": "Import pembelian Nestle dari ND6 per barang (HT-238)."
+}

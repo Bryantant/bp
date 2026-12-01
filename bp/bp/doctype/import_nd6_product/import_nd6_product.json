@@ -1,0 +1,185 @@
+{
+ "actions": [],
+ "creation": "2026-11-30 10:00:00",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "file",
+  "column_break_head",
+  "stock_date",
+  "total_products",
+  "total_new",
+  "job_status",
+  "usage_section",
+  "stock_file",
+  "sales_file",
+  "column_break_usage",
+  "purchase_file",
+  "extra_codes",
+  "read_button",
+  "rows_section",
+  "warnings",
+  "rows",
+  "amended_from"
+ ],
+ "fields": [
+  {
+   "fieldname": "file",
+   "fieldtype": "Attach",
+   "label": "File Master Produk ND6",
+   "reqd": 1,
+   "description": "Export dari ND6: Manajer Aplikasi > MASTER > PRODUCT > Export (nd6-product.txt). Berisi semua produk ND6 dengan satuan dan isinya."
+  },
+  {
+   "fieldname": "column_break_head",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "stock_date",
+   "fieldtype": "Date",
+   "label": "Tanggal Stock Akhir",
+   "in_list_view": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "total_products",
+   "fieldtype": "Int",
+   "label": "Jumlah Produk",
+   "in_list_view": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "total_new",
+   "fieldtype": "Int",
+   "label": "Produk Baru",
+   "in_list_view": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "job_status",
+   "fieldtype": "Data",
+   "label": "Status Proses",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "usage_section",
+   "fieldtype": "Section Break",
+   "label": "Produk yang Dipakai",
+   "description": "Hanya produk yang muncul di file ini (atau di Kode Produk Tambahan) yang dibuat sebagai Item. Isi minimal satu."
+  },
+  {
+   "fieldname": "stock_file",
+   "fieldtype": "Attach",
+   "label": "Export Stock Akhir",
+   "description": "Opsional. Produk yang ada stoknya di tanggal itu."
+  },
+  {
+   "fieldname": "sales_file",
+   "fieldtype": "Attach",
+   "label": "Export Faktur Penjualan",
+   "description": "Opsional. Produk yang terjual di periode file."
+  },
+  {
+   "fieldname": "column_break_usage",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "purchase_file",
+   "fieldtype": "Attach",
+   "label": "Export Pembelian",
+   "description": "Opsional. Produk yang dibeli di periode file."
+  },
+  {
+   "fieldname": "extra_codes",
+   "fieldtype": "Small Text",
+   "label": "Kode Produk Tambahan",
+   "description": "Kode produk ND6 lain yang ingin dibuat, pisahkan dengan koma, spasi atau baris baru."
+  },
+  {
+   "fieldname": "read_button",
+   "fieldtype": "Button",
+   "label": "Baca File"
+  },
+  {
+   "fieldname": "rows_section",
+   "fieldtype": "Section Break"
+  },
+  {
+   "fieldname": "warnings",
+   "fieldtype": "Long Text",
+   "label": "Peringatan",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "rows",
+   "fieldtype": "Table",
+   "label": "Produk",
+   "options": "Import ND6 Product Item"
+  },
+  {
+   "fieldname": "amended_from",
+   "fieldtype": "Link",
+   "label": "Amended From",
+   "no_copy": 1,
+   "options": "Import ND6 Product",
+   "print_hide": 1,
+   "read_only": 1
+  }
+ ],
+ "links": [],
+ "modified": "2026-11-30 22:19:41.000000",
+ "modified_by": "Administrator",
+ "module": "BP",
+ "name": "Import ND6 Product",
+ "owner": "Administrator",
+ "row_format": "Dynamic",
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "autoname": "IND6P-.YYYY.-.#####",
+ "naming_rule": "Expression (old style)",
+ "is_submittable": 1,
+ "track_changes": 1,
+ "description": "Membuat Item Nestle dari file Export Stock Akhir ND6 (HT-238).",
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "report": 1,
+   "export": 1,
+   "print": 1,
+   "create": 1,
+   "write": 1,
+   "delete": 1,
+   "email": 1,
+   "share": 1,
+   "submit": 1,
+   "cancel": 1,
+   "amend": 1
+  },
+  {
+   "role": "Accounts Manager",
+   "read": 1,
+   "report": 1,
+   "export": 1,
+   "print": 1,
+   "create": 1,
+   "write": 1,
+   "delete": 1,
+   "email": 1,
+   "share": 1,
+   "submit": 1,
+   "cancel": 1,
+   "amend": 1
+  },
+  {
+   "role": "Accounts User",
+   "read": 1,
+   "report": 1,
+   "export": 1,
+   "print": 1
+  }
+ ]
+}
