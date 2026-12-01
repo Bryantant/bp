@@ -135,7 +135,7 @@ def create_items(batch):
 				"item_defaults": [{"company": comp, "default_warehouse": cfg.warehouse}],
 			}
 		)
-		item.insert()
+		item.insert(ignore_permissions=True)  # the batch's own permission is the gate
 		frappe.db.set_value("Import ND6 Product Item", row.name, {"item": item.name, "status": "Sudah ada"},
 			update_modified=False)
 	return len(new_rows)

@@ -139,7 +139,9 @@ class ImportND6Purchase(ND6Batch):
 			)
 			if has_nd_doc_no:
 				pi.custom_nd_doc_no = row.nd_no
-			pi.insert()
+			# the batch's own permission is the gate, like Import ND Invoice
+			pi.insert(ignore_permissions=True)
+			pi.flags.ignore_permissions = True
 			pi.submit()
 			self.mark(row, pi.name)
 		return len(new_rows)

@@ -178,7 +178,9 @@ class ImportND6Sales(ND6Batch):
 					],
 				}
 			)
-			si.insert(set_name=row.nd_no)
+			# the batch's own permission is the gate, like Import ND Invoice: its users need no Sales Invoice rights
+			si.insert(ignore_permissions=True, set_name=row.nd_no)
+			si.flags.ignore_permissions = True
 			si.submit()
 			self.mark(row, si.name)
 		return len(new_rows)

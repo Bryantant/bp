@@ -188,7 +188,9 @@ class ImportND6SalesReturn(ND6Batch):
 					],
 				}
 			)
-			note.insert(set_name=row.nd_no)
+			# the batch's own permission is the gate, like Import ND Invoice
+			note.insert(ignore_permissions=True, set_name=row.nd_no)
+			note.flags.ignore_permissions = True
 			note.submit()
 			self.mark(row, note.name)
 		return len(new_rows)
