@@ -7,6 +7,18 @@ status: living document — keep it current, do not let it go stale
 
 # Print Format Rules — bp app
 
+> **CHANGE 2026-11-07 (Bry): the app no longer carries print templates or print patches.** Print formats are
+> UI customizations owned by prod (bp.hicomsystem.com): edit them in the Print Format form there (dev first,
+> prod only with Bry's confirmation), like Client Script and Server Script. The folder `bp/templates/print_formats/`
+> and the ten patches that read it (create_*_print_format, rename_*, swap_surat_jalan_delivery_order_names) were
+> deleted; they had all run on prod already. History and rollback: the daily snapshot in
+> `~/Dev/snapshots/bp-prod-customizations/print_format/` (git, one commit per change). A copy of the last
+> templates is in `Client/BP/bp-dev/archive/print-templates-2026-11-07/`. Dev gets the current formats by
+> restoring prod (skill prod-to-dev-restore). What stays in the app: the Jinja helpers the formats call
+> (`jinja.methods` in hooks.py: `code128_svg`, `bp_paginate`, `bp_item_line`) and the print lock/audit code.
+> **Where this document still says "repo file", "template file", "upsert patch" or "re-run the patch", read
+> "the Print Format in the UI"; the layout rules, quirks and lessons below remain valid.**
+
 This file is the living rulebook for how print formats get built and adjusted in this
 project. It should always reflect the *current* constraints — if a rule changes, edit
 the rule in place rather than leaving the old one and adding a note.
@@ -69,23 +81,13 @@ trial-and-error:
 - Custom print formats are built as **Custom HTML / Jinja** (`Print Format Type =
   Jinja`, Print Format Builder off), not the drag-and-drop builder — full control over
   markup/CSS.
-- **Decision (2026-07-21, supersedes the old "add to fixtures" guidance below this
-  bullet):** print formats are created/synced via an idempotent **patch**, not
-  `fixtures`. This app has already moved off fixtures for custom-field-style
-  customization in favor of `create_custom_fields(...)`-style patches (only
-  `Client Script` remains fixture-tracked in `hooks.py`) — creating Print Formats the
-  same way is more consistent, and avoids fixtures silently pulling in *every* print
-  format on the site. Pattern: keep the actual HTML and CSS as real, reviewable repo
-  files under `bp/bp/templates/print_formats/*.html` + `*.css` (one `.css` per
-  `.html`, same basename — see the next bullet for why they're separate files), and
-  have a patch (e.g. `bp/bp/patches/v1_0/create_do_invoice_print_formats.py`) read
-  each with `frappe.read_file(frappe.get_app_path("bp", "templates", "print_formats",
-  "<file>"))` (raw text, **not** `frappe.render_template` — the `.html` is itself a
-  Jinja template meant to render later at print time, not now) and upsert them into
-  the `Print Format` doc's `html` and `css` fields respectively. Re-run the patch
-  (`bench --site bp.localhost execute bp.patches.v1_0.<module>.execute`) after editing
-  either file to re-sync the DB copy — `bench migrate` alone won't re-run an
-  already-applied patch.
+- **Decision (2026-11-07, supersedes the 2026-07-21 patch/template decision):** print formats are
+  edited only in the UI (Print Format form, `html` and `css` fields) and live in the site's database; prod is
+  the source of truth. No fixtures, no patches, no template files in the app. The earlier pattern (HTML/CSS as repo
+  files under `bp/templates/print_formats/`, copied into the Print Format by an idempotent `upsert` patch) was
+  removed because a UI edit and the repo file could drift apart and one-directional re-syncs silently overwrote UI
+  changes. Keep the formats self-contained: fonts as `data:` URIs in the CSS, no `{% include %}` of app files; the
+  only app code they call is the `jinja.methods` helpers listed in hooks.py.
 - **Decision (2026-07-21):** CSS lives in its own `.css` file per format (paired with
   the `.html` by basename, e.g. `sales_invoice.html` + `sales_invoice.css`), copied
   into the Print Format's dedicated `css` field — **not** inlined via a `<style>` tag
@@ -134,9 +136,8 @@ trial-and-error:
   and the invoice-level Reset Print Lock were removed (Bry 2026-10-17). The gate in
   `bp/bp/overrides/sales_invoice.py` only logs and counts direct prints of the listed
   formats; it never blocks.
-- Dev workflow when iterating on a print format: edit the template file(s) under
-  `bp/bp/templates/print_formats/`, re-run the upsert patch, `bench --site
-  bp.localhost clear-cache`, then preview via the doctype's Print view (or
+- Dev workflow when iterating on a print format (2026-11-07): edit the `html` / `css` of the Print Format in the
+  UI on dev, `bench --site bp.localhost clear-cache`, then preview via the doctype's Print view (or
   `/printview?doctype=<...>&name=<...>&format=<...>`). For a fast inner loop without a
   browser, `bench --site bp.localhost execute frappe.get_print --kwargs
   '{"doctype":"...","name":"...","print_format":"..."}'` renders server-side and
@@ -146,6 +147,15 @@ trial-and-error:
 ## 2. Formatting Rules & Constraints
 
 ### Global
+- Names of the two goods-out prints (Bry 2026-11-03, swapped by `swap_surat_jalan_delivery_order_names`): the
+  no-price Sales Invoice print (`delivery_order.html`) is **"Surat Jalan"**; the Delivery Note print
+  (`surat_jalan_sementara.html`) is **"Delivery Order"**. Use `SPECS` in that patch to refresh them from the templates.
+- Company header address on every custom print format is the Address named
+  `<company>-Office` (`PT. Bestindo Persada-Office`), never the document's
+  `company_address` (ERPNext fills that with the preferred shipping / primary address).
+  `doc.company_address` is only a fallback when the Office address does not exist
+  (Bry 2026-11-02). The Purchase Order "Send To" line is a different thing and still
+  uses the document's `shipping_address`.
 - Every rule that styles a generic tag we also use (`table`, `th`, `td`) — not just
   our own `bp-`/panel class names — must be written at least as specific as
   `.print-format th`/`.print-format td`, and must carry `!important` if the property
@@ -196,16 +206,11 @@ trial-and-error:
   sit higher than column 1's). This was first added by Bry directly in the Desk UI
   on the "Sales Invoice" format — mirrored into the repo file and into "Delivery
   Order" for consistency between the two.
-- **Process rule:** the upsert patch is one-directional — it overwrites the DB's
-  `html` field from the repo file, never the other way around. If a change is made
-  directly in the Desk UI (Print Format Builder / HTML field) instead of in
-  `bp/bp/templates/print_formats/*.html`, it will be **silently lost** the next time
-  the patch runs (`bench migrate` on a fresh site, a manual re-run after an unrelated
-  template edit, etc.). This happened once already (2026-07-21, the signature-line
-  `<br>` fix above) — always check the live DB content against the repo file
-  (`SELECT html FROM \`tabPrint Format\` WHERE name='...'`, unescape, `diff` against
-  the repo file) before editing further if there's any chance of a Desk-side change
-  in between sessions.
+- **Process rule (2026-11-07):** there is no repo copy any more, so no one-directional overwrite. The risk now is
+  dev and prod drifting: before editing a format on dev, make sure dev holds prod's current copy (restore, or
+  compare `html` / `css` with the latest file in the prod snapshot), and apply the finished change to prod by hand
+  with Bry's confirmation. (Historic: on 2026-07-21 a Desk edit of the signature-line `<br>` was lost when the
+  upsert patch re-ran, which is why the patch was dropped.)
 
 ### Per print format
 
@@ -224,21 +229,50 @@ trial-and-error:
   AMOUNT, TOTAL = `doc.total` (Disc / Grand Total only when they differ), signatures Customer by / Received by /
   Approved by / company + Admin. ERP return lines are negative: every figure prints through `|abs`. Default print
   of a return with goods via `bp/public/js/sales_invoice.js` (see §3, sticky print format).
-- **One row per line (client request, Bry 2026-10-17):** `bp_item_line(row.description or row.item_name)` joins
-  the description parts (item name, then the legacy brand/code line) with a space and drops the legacy placeholder
-  words made only of `-`/`=` (`==== A-06` -> `A-06`, `- -` -> nothing). Body cells are `nowrap`; a description too
-  long for its column ends in an ellipsis. Sales Invoice DESCRIPTION is 41.5% wide (was 35%).
-- The orange "user date time" stamp under Admin copies the legacy print ("kris 7/21/2026 12:12:42 PM"); Bry
-  2026-10-17: keep it as is.
-- Columns follow the legacy Access report PrtInvForm: PRICE = list price before discount (`price_list_rate`), DISC % =
-  cascaded percentages joined with " + " (blank if none), DISCOUNT = nominal discount amounts (blank if 0), NET AMOUNT =
-  line amount. Description: see "One row per line". Salesman prints the
-  Sales Person name. Customer block: address line 1 " - " line 2, then "Tel : ...   Fax : ...".
+- **Description wraps (Bry 2026-10-29, replaces "one row per line" of 2026-10-17):** `bp_item_line(row.description
+  or row.item_name)` joins the description parts (item name, then the legacy brand/code line) with a space and drops
+  the legacy placeholder words made only of `-`/`=` (`==== A-06` -> `A-06`, `- -` -> nothing). Only the `td.bp-desc-1`
+  cell wraps (`white-space: normal`); other body cells stay `nowrap`. No app code: the template turns every item into
+  a dict with its height `bp_px` (as the Payment Note does) = 5 px + 14.3 px x ceil(joined length / N), then calls
+  `bp_paginate(_lines, page_px, last_page_px)`. N is a little under what the column holds (about 6.6 px per
+  character), so a word wrap never needs more lines than counted: Invoice 30, Delivery Order 41, Retur Penjualan 46,
+  Surat Jalan Sementara 41. Re-derive N after changing a DESCRIPTION column width. Purchase Order, Penerimaan Barang
+  (+ Harga) and Mutasi Barang (+ Harga) are not changed: prod already prints their description over several lines
+  (`item_desc` macro), a newer version than the repo files.
+- **Document remark (Bry 2026-10-29):** Sales Invoice `remarks` ("Remarks" on the form, legacy Memo `DeliOrde.DONotesx`)
+  prints under the footer note on both Invoice and Delivery Order (`.bp-remark`, 11 px, left column). ERPNext fills
+  "No Remarks" when empty, so the template treats that text as empty. Lines are HTML-escaped; the room bp_paginate keeps
+  for the last sheet shrinks by 14 px per remark line (explicit lines, wrap guessed at 70 characters). Legacy check
+  (`bp-trd.mdb`, 2026-10-29): PrtInvForm/PrtInvFormC/PrtDOSForm print DONotesx (text box under the note), PrtDOForm
+  does not and its REMARK column is an empty box; 1,757 of 6,647 DOs since 1 Sep 2026 carried a memo ("ANTAR HARI
+  INI", "JEMPUT GUDANG", names).
+- **Remark font (Bry 2026-11-04):** `.bp-remark` on the Invoice is 12 px (was 11; Delivery Order unchanged). The remark
+  height budget follows: wrap 70 -> 64 characters, first line 12.5 px and every next 15 px, `_last_px` base 183 -> 184 (at
+  183 the 10 rows + 1 remark line case moved its last row to a second sheet by 0.5 px). Checked by PDF page count (10 rows
+  + 1 line, 9 + 2, 8 + a 2-line wrap, 5 + none: one sheet each); not measured on paper. On prod since 2026-11-04 (backup `prod_print_backup_20261104_110558.json`; prod's Invoice
+  copy equalled the repo apart from these lines, so the repo files went as they are).
+- **Item table font 13 px (Bry 2026-11-04, was 12; Invoice only, bp-note stays 12):** a row is now 5 + 14.3 = 19.3 px
+  (`bp_px` was 5 + 12.1, stale since the 11 -> 12 change of 2026-11-03). Measured on the dev PDF with the guards off: 12
+  one-line rows plus the totals fit one sheet, 13 spill the totals onto a second PDF page. Guards: `_last_px` 173 -> 200
+  (no remark; 10 rows + totals, about 2 rows of safety), 184 -> 211 less the remark; full sheets `page_px` 339 -> 366 (last
+  sheet + 166 footer room); chars per line for the wrap count 52 -> 43. Check by comparing sheets in the HTML with
+  pages in the PDF (equal for 7-22 rows, remark cases, 62-character names). On prod since 2026-11-04. Not measured on
+  paper; if the LQ-310 print shows the footer crowded, lower `_last_px` first.
+- **Remark 13 px + unit conversion in DESCRIPTION (Bry 2026-11-04, Invoice only, on prod since 2026-11-04):** `.bp-remark` 12 -> 13 px
+  (wrap 64 -> 59 characters, first line 13.5 px and next 16.25, `_last_px` with a remark 211 - those). The DESCRIPTION cell
+  prints ` (<conversion_factor> <stock_uom>)` after `item_name` when the item row's conversion factor is not 1 (`%g`:
+  `(24 PACK)`, `(0.5 PCS)`; the UOM is dropped if the row has no `stock_uom`; the UOM part was added the same day and
+  is on prod too); the suffix is counted in the wrap length (`bp_sfx` on the line dict). Delivery Order has neither yet.
 - Footer note: `doc.terms`, else the company's `default_selling_terms` ("Informasi Rekening" = legacy DONotesx text).
 - **Paper (Bry 2026-10-17): continuous form 9.5 x 5.5 in on dot-matrix printers, Sales Invoice document only**
   (both formats here; PO, Penerimaan Barang, Mutasi Barang, Payment Note, Journal Voucher stay A4). `@page` is
-  241.3 x 139.7 mm, margins 5/7/6/7 mm; `.print-format { page-width; page-height; margin-* }` gives Get PDF the same
-  size. Use mm: Frappe `convert_uom` raises KeyError 0 for `in` values (v16.50), which breaks Get PDF.
+  241.3 x 139.7 mm, margins top 5, right 40, bottom 6, left 17 mm; `.print-format { page-width; page-height; margin-* }`
+  gives Get PDF the same size. **Content block is 184 mm, not 227 mm (Bry 2026-10-27):** the Epson LQ-310 prints only
+  8 in (203 mm) across the form, and where that window starts moves a few mm with how the form sits on the tractors.
+  Observed: window ends at 204 mm of the old content (right side cut at 7 mm margin), next print the window started
+  7 mm in (left side cut). 17 mm left / 40 mm right (184 mm) keeps the block inside the part common to three prints (page x 14-204 mm). Sales Invoice columns (no 4.5,
+  desc 33.5, qty 5, uom 6, price 13.5, % 12.5, discount 11, net 14.5) are sized for it; check a worst-case row after
+  any change. Confirmed on paper (LQ-310, prod, INV-B26100006, 2026-10-27): NET AMOUNT, totals and the signature company name all print. Use mm: Frappe `convert_uom` raises KeyError 0 for `in` values (v16.50), which breaks Get PDF.
 - **One sheet per page, drawn by the template.** Chrome does not repeat a `<thead>` this tall (our header is ~1/3
   of the page), so the legacy "header on every page" is done in Jinja: `bp_paginate(doc.items, one_line,
   page_px, last_page_px)` (`bp/utils/print_layout.py`, Jinja method) returns the lines per sheet; each
@@ -255,6 +289,22 @@ trial-and-error:
   Kembali form. `barcode_module_mm` = 0.4233 (1/60 inch: whole printer dots at 120/180/360 dpi, ~75 mm wide for
   SINV-A26100001); never scale the image with CSS. A smaller size only after the paper test
   (`bp-dev/print-test/2026-10-17-uji-barcode-dot-matrix.pdf`, sizes A-D, scanner + phone camera).
+- **2026-11-04 (Invoice):** `barcode_module_mm` back to 0.4233 (3 dots at 180 dpi, about 70 mm wide for INV-C26110001).
+  The 2-dot test of 2026-11-01 (0.2822, 47 mm) was too tight, the scanner could not read it. The Invoice change is on
+  prod too (2026-11-04).
+- **2026-11-05 (Surat Jalan = `delivery_order.*`):** matched to the Invoice on what is not different by nature: margin left
+  14 mm (was 16; the columns NO. to UOM now have the Invoice's exact widths on the 191.3 mm block, REMARK takes the rest),
+  item font 13 px, note 12 px, remark 13 px, 14.3 px per text line (43 characters per line), barcode 0.4233 mm, the
+  `(24 PACK)` suffix, page limits 200 / 211 - remark lines / full sheets 366. Measured on the dev PDF with the guards off:
+  one sheet holds 12 one-line rows (13 spill), 11 with a one-line remark, 10 with two, 9 with three; the guard allows
+  10 / 9 / 8. Remark wraps at about 80 characters (note is 70 % wide, 50 % on the Invoice), not measured. On prod
+  since 2026-11-05, not measured on paper.
+- **2026-11-05 (Penerimaan Barang / Penerimaan Barang Harga):** DESCRIPTION as on the Invoice: `item_name` only (no
+  brand/model second line, no `bp_item_line`) plus `(factor stock_uom)` when `conversion_factor` is not 1. Lines are dicts
+  with `bp_px` = 5 + 14.3 per wrapped line (40 characters per line with prices, 55 without), passed to
+  `bp_paginate(_lines, page_px=795, last_page_px=679)`; the description wraps (CSS `td.bp-desc-1` white-space normal in the
+  repo copy). Checked on dev: 35 / 36 / 76 / 77 rows give the same sheet counts as before (1 / 2 / 2 / 3). On prod since 2026-11-05: the
+  prod copy is built from prod's html/css plus only this change (prod uses the `item_desc` macro, not `bp_item_line`).
 - These two formats are no longer pure Jinja: they call the bp Jinja methods `code128_svg` and `bp_paginate`
   (hooks `jinja.methods`). Both are plain functions with unit tests (`bp/utils/test_barcode.py`,
   `test_print_layout.py`); the rest stays editable in the Desk.
@@ -289,8 +339,12 @@ installed by `bp/bp/patches/v1_0/create_do_invoice_print_formats.py`.
   in on the Company record — this print format doesn't fabricate default text for it.
 - The bottom-right "printed by / at" stamp uses the existing print-lock audit fields
   (`bp_last_printed_by` / `bp_last_printed_at`) — inline Jinja, the `print_stamp`
-  block using `frappe.get_fullname` + `frappe.utils.format_datetime` — blank until the
-  invoice has actually been printed once. A warehouse-queue print sets both fields to
+  block using `frappe.get_fullname` + `frappe.utils.format_datetime`. `_gate` also
+  writes the fields onto the doc being rendered, so a counted print (button, Download
+  PDF, bulk incl. "Background Print") carries its own user and time, like the legacy
+  `CurrentUser() & Date() & Time()` box. A render that is not logged (preview, email,
+  a format outside BP Settings > Warehouse Print Formats) with no earlier print shows
+  the current user and time. A warehouse-queue print sets both fields to
   the warehouse admin and the current time just before rendering, so the warehouse
   copy carries its own printer and time. Since direct printing is never blocked, the
   stamp can be previewed on any printed invoice.
@@ -310,12 +364,37 @@ heading underlined, boxed column header row, borderless body). Each `.html`/`.cs
 | Purchase Order (default) | Purchase Order | PrtPOForm | Supplier phone/fax from `supplier_address`, Attn = `contact_display`, Send To = shipping address line1/line2/city in one line (else warehouse code). AMOUNT = qty x list price (gross); Netto = `grand_total`, Gross/Discount lines only when there is a discount. Signatures Supplier Confirmation / MANAGER / PURCHASING |
 | Penerimaan Barang (default) / Penerimaan Barang Harga | Purchase Invoice | PrtRDOForm | Legacy hid prices unless "Cetak Harga": the default has no prices. Also prints DO Supp. (`bill_no`) and the PO numbers of the lines. Note = `custom_note` only (`remarks` holds ERPNext's auto text). Discount = (list price - rate) x qty |
 | Mutasi Barang (default) / Mutasi Barang Harga | Stock Entry | PrtStockMut*, PrtStockMutRelForm*, PrtStockMutSetForm | Title by type: MUTASI BARANG (Masuk/Keluar, Status IN/OUT), PEMINDAHAN BARANG (Relokasi, Lokasi "X ke Y"), MUTASI BARANG SET (Rakit Set, rows grouped Barang : Masuk / Keluar). No. = `custom_legacy_no` (Ref. = name) else name. Migrated rows have `basic_amount` 0, so AMOUNT = qty x `basic_rate` |
-| Payment Note (default) | Payment Entry | PrtRNForm / PrtPNForm | Title Receiving Note (Receive) / Payment Note (Pay); bottom block pinned to the page foot (`min-height: 262mm`) |
-| Journal Voucher (default) | Journal Entry | PrtCRNForm / PrtCPNForm | Three modes: party rows (Receiving/Payment Note), cash/bank (Cash Receiving/Payment Note), else a plain Account/Debit/Credit journal |
+| Payment Note | Payment Entry | PrtRNForm / PrtPNForm | Title Receiving Note (Receive) / Payment Note (Pay) / Transfer Note (Internal Transfer: one line, From / To accounts in the bottom block); bottom block pinned to the page foot (`min-height: 262mm`). Deductions: Pay adds them to Paid With (paid = allocated + deductions); Receive takes them off the bank lines from the last one backwards (received + deductions = allocated), so both totals stay equal as in the legacy Receiving Note (2026-10-21) |
+| Payment Entry | Payment Entry | - | The document as ERP holds it, not the Access note (Bry, 2026-11-04): ERP labels and sections (Payment Type, Account Paid From / To, Paid / Received Amount, Payment References, Payment Deductions or Loss, Advance Taxes and Charges, Total Allocated / Unallocated Amount, In Words); empty sections are left out, a Supplier Invoice No / Exchange Rate column appears only when a row has one. Shares only the header, fonts and the bottom block (Note = `custom_note`, three signature boxes) with the legacy prints. Default Print Format of Payment Entry since 2026-11-04 (on prod the same day, written by REST: Print Format record + the `Payment Entry-main-default_print_format` Property Setter, previous value Payment Note); Payment Note stays in the Print dialog. Rows are built as dicts with `bp_px` and the first row of a section carries its heading and column heading height. Draft / Cancelled shows a Status line in the header. Patch `create_payment_entry_print_format` |
+| Journal Voucher (default) | Journal Entry | - | One layout for every entry: No., Account (+ party), Description, Debit, Credit. The Receiving/Payment Note and Cash Receiving/Payment Note modes were dropped (Bry, 2026-10-21) |
 
 - The two variants of Penerimaan Barang and Mutasi Barang are separate files with the same layout and a
   `show_price` flag at the top; keep them in step when editing.
 - Standard print formats of these doctypes are still enabled (only Sales Invoice's were disabled).
+- **Description on one row (Bry, 2026-10-21):** Purchase Order, Penerimaan Barang (+ Harga) and Mutasi Barang
+  (+ Harga) print DESCRIPTION through `bp_item_line` like the Sales Invoice (see "One row per line"): body cells
+  `nowrap`, ellipsis when too long; `bp_paginate(..., one_line=True)` counts each line as one row.
+- **Penerimaan Barang (+ Harga), Bry 2026-11-04:** the `Lokasi` value prints as `Warehouse <code>` (`Warehouse A`).
+  Note, totals and signatures sit at the bottom of the last sheet, as on the legacy print: the last `.bp-legacy-format`
+  gets `bp-sheet-last` (flex column, `min-height: 262mm`) and the footer + signature block are wrapped in `.bp-bottom`
+  (`margin-top: auto`). 262 mm = A4 297 mm - 10 mm margins x 2 - 15 mm; 270 mm already spilled the name under the
+  signature onto a second page (Chrome PDF, margins 10 mm). Re-check the page count after changing margins or fonts.
+  The table's closing rule on the last sheet is the top border of `.bp-bottom` (full width, above Note), not a line
+  under the last row; earlier sheets keep the line under their last row.
+  **On prod since 2026-11-04** (script `bp-dev/scripts/2026-11-04-push-penerimaan-barang-print-to-prod.py`, backup
+  `prod_print_backup_20261104_*.json`), but prod's copy is NOT the repo copy: prod still has the `item_desc` macro
+  (multi-line description, `chars_per_line`) and the old company address; the repo has `bp_item_line` (one row) and the
+  `-Office` address, not shipped yet. Only the two changes above were added to prod's own html/css.
+- **Due Date (Bry 2026-11-04):** Penerimaan Barang (+ Harga) print `Due Date` (`doc.due_date`, dd-MMM-yy) as a row
+  under `Date` in the document info block. The row adds ~17 px of header, so `bp_paginate` budgets went from
+  812 / 696 to 795 / 679 (a 36-line invoice spilled its signature name onto an extra page with the old numbers).
+  On prod since 2026-11-04 (backup `prod_print_backup_20261104_105911.json`), built from prod's own copy like the
+  changes above.
+- **Purchase Order, Bry 2026-11-04:** same bottom footer / signature rule as Penerimaan Barang (`bp-sheet-last`,
+  `.bp-bottom`, rule above the note; same CSS block). DESCRIPTION column 37 -> 40 %, taken from PRICE 13 -> 12 % and
+  AMOUNT 17 -> 15 % (DISCOUNT stays 10 %: at 9 % the header touched the border). On prod since 2026-11-04 (backup
+  `prod_print_backup_20261104_002426.json`), built from prod's own copy like Penerimaan Barang (multi-line `item_desc`,
+  `chars_per_line` 37 -> 40 for the wider column); the repo copy still has `bp_item_line` and the `-Office` address.
 
 ## 3. Technical Lessons
 
@@ -416,6 +495,18 @@ heading underlined, boxed column header row, borderless body). Each `.html`/`.cs
   annotation string in this field — either simplify to one valid number, or add a
   separate free-text custom field if the extra detail must be preserved.
 
+### Previewing a format outside the Desk (2026-11-04)
+
+- All rules in the `.css` files are scoped `.print-format ...`. `frappe.www.printview.get_html_and_style` returns the
+  inner HTML only, without that wrapper, so a preview built from it shows serif text and no borders until it is
+  wrapped in `<div class="print-format">` (`frappe.get_print` already includes it). Not a defect of the format.
+- Chrome headless defaults to Letter with its own margins: add `@page { size: A4; margin: 10mm }` (what the Print
+  Format's margins give in Get PDF) or every sheet spills onto a second page because of `min-height: 262mm`.
+- Prod check without a real print: `GET /api/method/frappe.www.printview.get_html_and_style?doc=...&name=...&print_format=...`
+  (read only), then wrap and print as above. A Print Format that must reach prod without a code deploy: `POST
+  /api/resource/Print Format` with the same fields as `upsert` in `create_do_invoice_print_formats.py`, then `PUT` the
+  `<DocType>-main-default_print_format` Property Setter once the preview is good.
+
 ---
 
 ## 4. Reference — Standard Frappe Print Format Mechanics
@@ -466,3 +557,23 @@ being documented as *newly confirmed*; project quirks go in §3 instead.
   Each is a JSON fixture — the template is in its `html` key, styles inline in a
   `<style>` block within that same HTML (Print Format's separate `css` field is often
   left empty on these, styling is done inline instead).
+
+## Quotation (A4, 2026-10-30)
+
+- Print format **Quotation** on doctype Quotation, rebuilt from the legacy quotation program (`HicomQuo.mdb`, report
+  `PrtQuotForm`, front-end `Hicom Access/Hicom/BP/BPBatam`; still in daily use: 3,612 quotations, last 30 Oct 2026).
+  Files `bp/templates/print_formats/quotation.{html,css}`, created by `bp/patches/v1_0/create_quotation_print_format.py`
+  (A4 pages drawn by the template like Purchase Order: header and Page x / N on every sheet, totals, note and
+  signatures on the last).
+- Legacy field to Quotation: F O B = `incoterm` + `named_place`; Payment = `payment_terms_template`; Validity =
+  `valid_till` printed as days from the date plus the date; Attn = `contact_display`; Telp / Fax = `contact_mobile`
+  or the customer address phone / fax; DISC = gross minus amount per line; offered by = `owner` name and the user's
+  `mobile_no` (legacy OffName / OffHP / OffTitle; no title). The legacy DELIVERY column (QuotationDt.Delivery,
+  17% of lines filled) is left out (Bry 2026-10-30). The format hides the Print / Get PDF banner of the print page
+  (`.action-banner, .print-hide { display: none }`, not only in @media print). Customer, Attn, Telp and Fax are
+  label | colon | value cells so the colons line up.
+- Closing note: the document's Terms, except when it is the company's default selling terms (that is the invoice bank
+  account note); then the legacy sentence "We hope that the above price will meet to your requirement ...".
+- Description lines: item name, then brand/model; words made only of "-" or "=" (legacy placeholders) are dropped.
+  `striptags` squeezes white space, so line ends are marked with `|||` before it.
+- Test PDFs: `bp-dev/print-test/2026-10-30-quotation-*.pdf` (1 sheet, and 34 lines over 3 sheets).

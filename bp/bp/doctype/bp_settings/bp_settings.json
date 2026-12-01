@@ -17,19 +17,23 @@
   "invoice_kembali_start_date",
   "sales_invoice_import_section",
   "import_placeholder_item",
+  "nd6_section",
+  "nd6_cutover_date",
+  "nd6_warehouse",
+  "nd6_supplier",
+  "column_break_nd6",
+  "nd6_item_group",
+  "nd6_price_list",
+  "nd6_tolerance",
+  "nd6_income_account",
   "legacy_import_section",
-  "legacy_import_enabled",
   "legacy_db_host",
   "legacy_db_port",
   "legacy_db_name",
   "column_break_legacy_db",
   "legacy_db_user",
   "legacy_db_password",
-  "test_legacy_connection",
-  "legacy_mapping_section",
-  "legacy_warehouse_map",
-  "legacy_payment_method_map",
-  "legacy_amount_tolerance"
+  "test_legacy_connection"
  ],
  "fields": [
   {
@@ -111,14 +115,8 @@
    "collapsible": 1,
    "fieldname": "legacy_import_section",
    "fieldtype": "Section Break",
-   "label": "Old System Import (Migration)"
-  },
-  {
-   "default": "0",
-   "description": "Mengizinkan menjalankan batch Legacy Import. Matikan saat cutover agar tidak ada lagi data yang ditarik dari sistem lama.",
-   "fieldname": "legacy_import_enabled",
-   "fieldtype": "Check",
-   "label": "Legacy Import Enabled"
+   "label": "Old System Database (Migration)",
+   "description": "Koneksi ke MySQL lama untuk skrip impor master, saldo awal, harga dan salesman (bp.utils.import_legacy_*)."
   },
   {
    "fieldname": "legacy_db_host",
@@ -157,35 +155,65 @@
    "label": "Test Connection"
   },
   {
-   "fieldname": "legacy_mapping_section",
+   "fieldname": "nd6_section",
    "fieldtype": "Section Break",
-   "label": "Old System Mapping"
+   "label": "Import ND6 (Nestle per barang)",
+   "collapsible": 1,
+   "description": "Pengaturan Import ND6: transaksi Nestle dari file export ND6 dibuat per barang dengan stok. Spec: bp-dev/spec/2026-11-29-import-nd6-prototype.md (HT-238)."
   },
   {
-   "description": "Setiap cabang sistem lama yang muncul pada dokumen yang diimpor harus dipetakan; jika tidak, dokumen tersebut ditolak.",
-   "fieldname": "legacy_warehouse_map",
-   "fieldtype": "Table",
-   "label": "Branch to Warehouse",
-   "options": "BP Legacy Warehouse Map"
+   "fieldname": "nd6_cutover_date",
+   "fieldtype": "Date",
+   "label": "ND6 Cut-over Date",
+   "description": "Mulai tanggal ini invoice ND masuk lewat Import ND6 (per barang). Import ND Invoice (placeholder) menolak tanggal ini dan sesudahnya. Kosong = Import ND6 belum aktif."
   },
   {
-   "description": "Normalnya metode bayar sistem lama dipetakan otomatis ke akun ERP yang nomornya sama dengan akun GL lama. Isi di sini hanya untuk pengecualian: metode yang akunnya belum ada di ERP atau harus diarahkan ke akun lain.",
-   "fieldname": "legacy_payment_method_map",
-   "fieldtype": "Table",
-   "label": "Payment Method to Account",
-   "options": "BP Legacy Payment Method Map"
+   "fieldname": "nd6_warehouse",
+   "fieldtype": "Link",
+   "options": "Warehouse",
+   "label": "Gudang Nestle"
   },
   {
-   "default": "10",
-   "description": "Selisih maksimum yang diizinkan (dalam mata uang perusahaan) antara total invoice sistem lama dan Grand Total di ERP. Selisih yang lebih besar akan ditolak.",
-   "fieldname": "legacy_amount_tolerance",
+   "fieldname": "nd6_supplier",
+   "fieldtype": "Link",
+   "options": "Supplier",
+   "label": "Supplier Nestle"
+  },
+  {
+   "fieldname": "column_break_nd6",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "nd6_item_group",
+   "fieldtype": "Link",
+   "options": "Item Group",
+   "label": "Item Group Nestle"
+  },
+  {
+   "fieldname": "nd6_price_list",
+   "fieldtype": "Link",
+   "options": "Price List",
+   "label": "Selling Price List ND6",
+   "description": "Price list jual tanpa Item Price, supaya harga dari ND6 tidak ditimpa."
+  },
+  {
+   "fieldname": "nd6_tolerance",
    "fieldtype": "Currency",
-   "label": "Amount Tolerance"
+   "label": "Toleransi Selisih (Rp)",
+   "default": "2",
+   "description": "Selisih total dokumen ERP vs ND6 (pembulatan) yang masih diterima."
+  },
+  {
+   "fieldname": "nd6_income_account",
+   "fieldtype": "Link",
+   "options": "Account",
+   "label": "Income Account Nestle",
+   "description": "Akun penjualan untuk setiap Sales Invoice dari Import ND6 Sales. Kosong = default dari master (Item / Item Group / Company). Akun lain (piutang, hutang, HPP, persediaan, cost center) selalu mengikuti default master."
   }
  ],
  "issingle": 1,
  "links": [],
- "modified": "2026-10-19 00:00:00",
+ "modified": "2026-11-30 22:00:00.000000",
  "modified_by": "Administrator",
  "module": "BP",
  "name": "BP Settings",

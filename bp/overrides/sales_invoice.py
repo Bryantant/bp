@@ -1,38 +1,44 @@
 import frappe
 from erpnext.accounts.doctype.sales_invoice.sales_invoice import SalesInvoice
-from frappe import _
 from frappe.utils import cint, now_datetime
 
-from bp.patches.v1_0.allow_non_stock_sales_invoices import WAREHOUSE_SERIES
-from bp.patches.v1_0.apply_document_numbering_oct15 import (
+from bp.overrides.series import (
 	SALES_CREDIT_NOTE_SERIES,
 	SALES_DEBIT_NOTE_SERIES,
 	SALES_INVOICE_SERIES_OCT15,
 	SALES_NON_STOCK_SERIES_OCT15,
+	SALES_RETURN_SERIES,
 	SALES_RETURN_SERIES_OCT15,
+	WAREHOUSE_SERIES,
 )
-from bp.patches.v1_0.name_invoices_and_returns_by_warehouse import SALES_RETURN_SERIES
 from bp.utils.cascading_discount import recalculate_cascading_discount as _recalculate_cascading_discount
-
 
 # ---------------------------------------------------------------------------
 # Controller override
 #
-# Legacy Import (bp.utils.legacy_import) submits invoices the client already
-# issued in the old system, so ERP's credit-limit block would be refusing an
-# invoice the customer has physically received -- the same reasoning as the
-# active invoice limit below. check_credit_limit() is called from core's
-# on_submit and takes no bypass argument, so the only clean way to skip it is
-# this controller override (registered via override_doctype_class in hooks.py).
-# Outside an import run nothing changes.
+# ERP's credit-limit block runs from core's on_submit and takes no bypass
+# argument, so the BP Settings switch "Enforce Credit Limit" (used while the
+# site is set up or trialled) needs this controller override (registered via
+# override_doctype_class in hooks.py).
 # ---------------------------------------------------------------------------
 
 
 class BPSalesInvoice(SalesInvoice):
 	def check_credit_limit(self):
-		if frappe.flags.get("bp_legacy_import") or not enforced("enforce_credit_limit"):
+		if nd_import_running() or not enforced("enforce_credit_limit"):
 			return
 		super().check_credit_limit()
+
+
+# The Credit Controller role (Accounts Settings) also lets a user submit past Max Active Invoices and Batas Lewat Jatuh
+# Tempo; those two are Server Scripts on the site ("Sales Invoice - Batas Invoice Aktif", "... - Blokir Customer Lewat
+# Jatuh Tempo"); everyone else can save the draft but not submit it (Bry 2026-11-06).
+
+
+def nd_import_running():
+	"""True while Import ND Invoice is submitting its batch: invoices that the ND System
+	already issued skip the Credit Limit and Max Active Invoices controls (Bry 2026-11-06)."""
+	return bool(frappe.flags.get("bp_nd_import"))
 
 
 def enforced(setting):
@@ -44,7 +50,9 @@ def enforced(setting):
 	"""
 	# Read the raw row: get_single_value() casts a never-saved Check to 0, which
 	# would make every newly added switch start life switched OFF.
-	row = frappe.db.sql("select value from `tabSingles` where doctype = %s and field = %s", ("BP Settings", setting))
+	row = frappe.db.sql(
+		"select value from `tabSingles` where doctype = %s and field = %s", ("BP Settings", setting)
+	)
 	return True if not row or row[0][0] is None else bool(cint(row[0][0]))
 
 
@@ -83,6 +91,16 @@ def get_warehouse_name_code(doc, token=None):
 	return frappe.db.get_value("Warehouse", warehouse, "warehouse_name") or ""
 
 
+def _billed_from_delivery_note(doc):
+	"""Billing goods that already left with a Surat Jalan (Delivery Note)."""
+	return not doc.get("is_return") and any(item.get("delivery_note") for item in doc.get("items") or [])
+
+
+# An invoice made from a Surat Jalan does not move stock again: Update Stock is set to 0 by the Server Script "Sales
+# Invoice - Update Stock Nol dari Surat Jalan" (Before Insert, runs before before_naming below, which still names it as
+# a goods invoice) since 2026-11-16.
+
+
 def before_naming(doc, method=None):
 	"""Pick the naming series for an invoice that carries no goods.
 
@@ -90,8 +108,7 @@ def before_naming(doc, method=None):
 	(get_warehouse_name_code below), which a value-only invoice -- an AR debit
 	note charging a principal for a promo claim, say -- does not have. Those
 	get SALES_NON_STOCK_SERIES_OCT15 (ND-26100001, meeting 2026-10-15; earlier
-	ones keep NDB-26-0001) instead; see
-	bp.patches.v1_0.allow_non_stock_sales_invoices.
+	ones keep NDB-26-0001) instead.
 
 	Runs on insert only, before the name is generated, and only matters when
 	the user has not picked a series by hand.
@@ -121,7 +138,7 @@ def before_naming(doc, method=None):
 	elif doc.is_return and not doc.update_stock:
 		# Nota Kredit AR, a return that moves no goods: AR-NC-26100001.
 		doc.naming_series = SALES_CREDIT_NOTE_SERIES
-	elif not doc.update_stock:
+	elif not doc.update_stock and not _billed_from_delivery_note(doc):
 		doc.naming_series = SALES_NON_STOCK_SERIES_OCT15
 	elif doc.is_return:
 		# Same warehouse code with SR- in front and its own counter, so a
@@ -130,33 +147,13 @@ def before_naming(doc, method=None):
 		doc.naming_series = SALES_RETURN_SERIES_OCT15
 	else:
 		# INV- + warehouse code (Bry 2026-10-17): INV-A26100001. Earlier
-		# invoices keep A26100002.
+		# invoices keep A26100002. An invoice from a Surat Jalan is a goods
+		# invoice too, with Update Stock off; its rows carry the warehouse.
 		doc.naming_series = SALES_INVOICE_SERIES_OCT15
 
 
-def validate(doc, method=None):
-	if not doc.bp_sales_person and doc.is_opening == "Yes":
-		# An opening balance carries no salesperson of its own; use the
-		# customer's, and accept none rather than blocking the import.
-		doc.bp_sales_person = frappe.db.get_value("Customer", doc.customer, "bp_sales_person")
-		if not doc.bp_sales_person:
-			return
-
-	if not doc.bp_sales_person and doc.get("custom_nd_invoice_no"):
-		# ND System invoices (Import ND Invoice) carry no salesperson, as in the
-		# old Access tool (Bry 2026-10-17); the field is not mandatory for them
-		# (patch sales_person_optional_for_nd_invoices).
-		doc.sales_team = []
-		return
-
-	if not doc.bp_sales_person:
-		frappe.throw("Sales Person is required.", title="Missing Sales Person")
-
-	# Rebuild table unconditionally — catches REST/data-importer saves that skip the browser.
-	doc.sales_team = []
-	row = doc.append("sales_team", {})
-	row.sales_person = doc.bp_sales_person
-	row.allocated_percentage = 100
+# The Sales Team is rebuilt from bp_sales_person on every save by the Server Script "Sales Invoice - Sales Person ke
+# Sales Team" (Before Save; Sales Person is optional on every invoice, Bry 2026-10-27) since 2026-11-16.
 
 
 # ---------------------------------------------------------------------------
@@ -178,51 +175,8 @@ def recalculate_cascading_discount(doc, method=None):
 	_recalculate_cascading_discount(doc)
 
 
-# ---------------------------------------------------------------------------
-# Active invoice limit
-#
-# A Customer may cap how many of their submitted invoices can stay unpaid at
-# once (Customer.custom_max_active_invoices; blank/0 = no limit). An invoice
-# counts as "active" purely by outstanding_amount > 0 -- delivery status is
-# not considered. Enforced only at submit (drafts are unrestricted). Two
-# bypasses: Legacy Import (bp.utils.legacy_import), because those invoices
-# were already issued in the old system and the limit cannot un-issue them,
-# and the BP Settings switch used while the site is set up or trialled.
-# ---------------------------------------------------------------------------
-
-
-def check_active_invoice_limit(doc, method=None):
-	if doc.is_return or frappe.flags.get("bp_legacy_import"):
-		return
-
-	if not enforced("enforce_active_invoice_limit"):
-		return
-
-	limit = frappe.db.get_value("Customer", doc.customer, "custom_max_active_invoices")
-	if not limit:
-		return
-
-	open_invoices = frappe.get_all(
-		"Sales Invoice",
-		filters={
-			"customer": doc.customer,
-			"docstatus": 1,
-			"is_return": 0,
-			"outstanding_amount": [">", 0],
-			"name": ["!=", doc.name],
-		},
-		pluck="name",
-		order_by="posting_date asc",
-	)
-
-	if len(open_invoices) >= limit:
-		frappe.throw(
-			_(
-				"{0} has reached the maximum of {1} active (unpaid) invoice(s): {2}. "
-				"Collect payment on one of these before submitting a new invoice."
-			).format(doc.customer_name or doc.customer, limit, ", ".join(open_invoices)),
-			title=_("Active Invoice Limit Reached"),
-		)
+# The Max Active Invoices check (Customer.custom_max_active_invoices) is the Server Script "Sales Invoice - Batas
+# Invoice Aktif" (Before Submit) since 2026-11-16; the BP Settings switch enforce_active_invoice_limit still drives it.
 
 
 # ---------------------------------------------------------------------------
@@ -273,6 +227,26 @@ _INTERACTIVE_PRINT_CMDS = {
 	"frappe.utils.print_format.download_pdf",
 	"frappe.utils.print_format.download_multi_pdf",
 }
+
+# The bulk Print dialog's "Background Print" tick runs _download_multi_pdf as a
+# background job: no request, so no cmd/trigger_print in form_dict. The job context
+# (frappe.local.job) carries the method and its kwargs instead.
+_BULK_PDF_JOB_METHOD = "frappe.utils.print_format._download_multi_pdf"
+
+
+def _print_job():
+	"""The running background bulk-PDF job, else None."""
+	job = getattr(frappe.local, "job", None)
+	if job and job.get("method") == _BULK_PDF_JOB_METHOD:
+		return job
+
+
+def _requested_format():
+	"""Print format named by the request, or by the bulk-PDF job's kwargs."""
+	fmt = frappe.form_dict.get("format")
+	if not fmt and (job := _print_job()):
+		fmt = (job.get("kwargs") or {}).get("format")
+	return fmt
 
 
 def _force_commit():
@@ -339,22 +313,26 @@ def _gate(doc, print_format):
 	# custom pdf_generator hook is set (this site uses "chrome"), Frappe
 	# returns the PDF before ever calling on_print_pdf, so that hook never
 	# fired here and prints were silently never counted.
-	actual = bool(frappe.form_dict.get("trigger_print")) or frappe.form_dict.get("cmd") in _INTERACTIVE_PRINT_CMDS
+	actual = (
+		bool(frappe.form_dict.get("trigger_print"))
+		or frappe.form_dict.get("cmd") in _INTERACTIVE_PRINT_CMDS
+		or bool(_print_job())
+	)
 	if not actual:
 		return
 
 	_log(doc, "Printed", print_format)
-	frappe.db.set_value(
-		"Sales Invoice",
-		doc.name,
-		{
-			"bp_print_status": "Printed",
-			"bp_print_count": cint(doc.get("bp_print_count")) + 1,
-			"bp_last_printed_by": frappe.session.user,
-			"bp_last_printed_at": now_datetime(),
-		},
-		update_modified=False,
-	)
+	printed = {
+		"bp_print_status": "Printed",
+		"bp_print_count": cint(doc.get("bp_print_count")) + 1,
+		"bp_last_printed_by": frappe.session.user,
+		"bp_last_printed_at": now_datetime(),
+	}
+	frappe.db.set_value("Sales Invoice", doc.name, printed, update_modified=False)
+	# db.set_value does not touch this in-memory doc, and Frappe renders the template
+	# with it right after before_print: without this the "printed by / at" stamp on
+	# this very print is blank (first print) or shows the previous print (later ones).
+	doc.update(printed)
 	# Download PDF (single or bulk) is a GET request. frappe/app.py's request
 	# teardown rolls back every GET by default (GETs are conventionally
 	# read-only) -- this flag is Frappe's own sanctioned way for a GET handler
@@ -368,7 +346,7 @@ def _gate(doc, print_format):
 def before_print(doc, method=None, print_settings=None):
 	"""doc_events hook — fires on every print/PDF render for a Sales Invoice,
 	regardless of pdf_generator. The only place direct prints are counted; see _gate()."""
-	_gate(doc, frappe.form_dict.get("format"))
+	_gate(doc, _requested_format())
 
 
 def _reset_allowed_roles():

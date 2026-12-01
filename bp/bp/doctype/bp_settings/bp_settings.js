@@ -4,6 +4,9 @@
 frappe.ui.form.on("BP Settings", {
 	setup(frm) {
 		frm.set_query("print_lock_formats", () => ({ filters: { doc_type: "Sales Invoice" } }));
+		frm.set_query("nd6_income_account", () => ({
+			filters: { root_type: "Income", is_group: 0, company: frappe.defaults.get_default("company") },
+		}));
 	},
 
 	test_legacy_connection(frm) {

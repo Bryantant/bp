@@ -9,7 +9,9 @@ uniform ``{"columns": [...], "data": [...]}`` payload so the client can render
 dynamic columns (warehouses, price lists) generically.
 
 Column objects are ``{"label", "fieldname", "fieldtype"}``; every row in
-``data`` is a dict keyed by ``fieldname``.
+``data`` is a dict keyed by ``fieldname``. Sales and Purchase rows also carry
+``party_name`` and ``remarks`` (no column): the page shows them below the table
+for the selected row, like the old program.
 """
 
 import erpnext
@@ -21,7 +23,7 @@ from frappe.utils import add_months, flt, getdate, nowdate
 HISTORY_LIMIT = 1000
 
 # Items scanned for the Balance / Price List pivots when filters are broad, as a safety net.
-ITEM_LIMIT = 5000
+ITEM_LIMIT = 10000
 
 
 # ---------------------------------------------------------------------------
@@ -40,6 +42,15 @@ def _as_list(value):
 	if isinstance(value, (list, tuple)):
 		return [v for v in value if v]
 	return [value]
+
+
+def _clean_remarks(rows):
+	"""Blank the placeholder ERPNext writes into an invoice without remarks."""
+	placeholders = {"No Remarks", _("No Remarks")}
+	for row in rows:
+		if (row.get("remarks") or "").strip() in placeholders:
+			row["remarks"] = None
+	return rows
 
 
 def _default_company():
@@ -94,9 +105,22 @@ def _item_conditions(filters, alias):
 	if groups:
 		conds.append(f"{alias}.item_group in %(item_groups)s")
 		params["item_groups"] = tuple(groups)
-	if filters.get("item"):
-		conds.append(f"{alias}.item_code = %(item)s")
-		params["item"] = filters["item"]
+	items = _as_list(filters.get("item"))
+	if items:
+		conds.append(f"{alias}.item_code in %(items)s")
+		params["items"] = tuple(items)
+	# Item Code is Item.custom_id, Brand is Item.brand: both through the Item table so they
+	# work for any alias, including invoice item child tables.
+	custom_id = (filters.get("custom_id") or "").strip()
+	if custom_id:
+		conds.append(
+			f"{alias}.item_code in (select ci.name from `tabItem` ci where ci.custom_id like %(custom_id)s)"
+		)
+		params["custom_id"] = "%" + custom_id.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+	brands = _as_list(filters.get("brand"))
+	if brands:
+		conds.append(f"{alias}.item_code in (select bi.name from `tabItem` bi where bi.brand in %(brands)s)")
+		params["brands"] = tuple(brands)
 	# Description: every word must appear in the item name, in any order ("milk choco").
 	for i, word in enumerate((filters.get("description") or "").split()):
 		key = f"desc_{i}"
@@ -122,11 +146,9 @@ def _matching_item_codes(filters):
 # Purchase tab and HPP access
 #
 # The Purchase tab shows purchase prices and suppliers. Who may see it is set
-# in BP Settings > Inquiry Purchase Roles (seeded by
-# bp.patches.v1_0.seed_inquiry_purchase_roles). The HPP column (Balance and
+# in BP Settings > Inquiry Purchase Roles. The HPP column (Balance and
 # Price List tabs, item detail) follows BP Settings > Inquiry HPP Roles, the
-# old program's "Inquiry Harga Pokok" right (seeded by
-# bp.patches.v1_0.seed_inquiry_hpp_roles). System Manager always sees both.
+# old program's "Inquiry Harga Pokok" right. System Manager always sees both.
 # ---------------------------------------------------------------------------
 def _has_inquiry_role(parentfield, user=None):
 	roles = set(frappe.get_roles(user or frappe.session.user))
@@ -174,7 +196,7 @@ def get_balance(filters=None):
 
 	items = frappe.db.sql(
 		f"""
-		select it.item_code, it.item_name, it.brand, it.stock_uom, it.valuation_rate
+		select it.item_code, it.custom_id, it.item_name, it.brand, it.stock_uom
 		from `tabItem` it
 		where {where}
 		order by it.item_code
@@ -184,15 +206,17 @@ def get_balance(filters=None):
 		as_dict=True,
 	)
 
+	hpp = _item_hpp([it.item_code for it in items])
 	by_item = {}
 	for it in items:
 		row = {
 			"item_code": it.item_code,
+			"custom_id": it.custom_id,
 			"item_name": it.item_name,
 			"brand": it.brand,
 			"stock_uom": it.stock_uom,
 			"total_qty": 0.0,
-			"hpp": flt(it.valuation_rate),
+			"hpp": hpp.get(it.item_code, 0.0),
 		}
 		for wh in warehouses:
 			row[wh] = 0.0
@@ -215,7 +239,8 @@ def get_balance(filters=None):
 				item["total_qty"] = flt(item["total_qty"]) + flt(b.actual_qty)
 
 	columns = [
-		{"label": _("Item Code"), "fieldname": "item_code", "fieldtype": "Link"},
+		{"label": _("ID"), "fieldname": "item_code", "fieldtype": "Link"},
+		{"label": _("Item Code"), "fieldname": "custom_id", "fieldtype": "Data"},
 		{"label": _("Description"), "fieldname": "item_name", "fieldtype": "Data"},
 		{"label": _("Brand"), "fieldname": "brand", "fieldtype": "Link"},
 	]
@@ -228,6 +253,40 @@ def get_balance(filters=None):
 	]
 
 	return _strip_hpp({"columns": columns, "data": list(by_item.values())})
+
+
+def _item_hpp(item_codes):
+	"""HPP per item code, in one query: cost comes from Bin, not from Item.valuation_rate.
+
+	Stock transactions (Stock Reconciliation included) never update Item.valuation_rate, only
+	Bin. Weighted average over the bins that hold stock; an item without stock uses the plain
+	average of its Bin rates, then Item.valuation_rate as the last resort.
+	"""
+	item_codes = tuple(item_codes)
+	if not item_codes:
+		return {}
+
+	rows = frappe.db.sql(
+		"""
+		select it.item_code, it.valuation_rate as item_rate,
+			sum(case when b.actual_qty > 0 then b.stock_value else 0 end) as stock_value,
+			sum(case when b.actual_qty > 0 then b.actual_qty else 0 end) as qty,
+			avg(case when b.valuation_rate > 0 then b.valuation_rate end) as bin_rate
+		from `tabItem` it
+		left join `tabBin` b on b.item_code = it.item_code
+		where it.item_code in %(items)s
+		group by it.item_code, it.valuation_rate
+		""",
+		{"items": item_codes},
+		as_dict=True,
+	)
+	hpp = {}
+	for r in rows:
+		if flt(r.qty) > 0 and flt(r.stock_value) > 0:
+			hpp[r.item_code] = flt(r.stock_value) / flt(r.qty)
+		else:
+			hpp[r.item_code] = flt(r.bin_rate) or flt(r.item_rate)
+	return hpp
 
 
 def _strip_hpp(result):
@@ -259,16 +318,16 @@ def get_sales(filters=None):
 	)
 	if conds:
 		where += " and " + conds
-	customers = _as_list(filters.get("customer"))
-	if customers:
-		where += " and si.customer in %(customers)s"
-		params["customers"] = tuple(customers)
+	if filters.get("customer"):
+		where += " and si.customer = %(customer)s"
+		params["customer"] = filters["customer"]
 
 	data = frappe.db.sql(
 		f"""
-		select sii.item_code, sii.item_name, itm.brand, si.posting_date as date,
+		select sii.item_code, itm.custom_id, sii.item_name, itm.brand, si.posting_date as date,
 		       sii.qty, sii.uom as unit, si.currency as ccy, sii.rate as price,
-		       si.customer as cust, si.name as do_no
+		       si.customer as cust, si.name as do_no,
+		       si.customer_name as party_name, si.remarks
 		from `tabSales Invoice Item` sii
 		join `tabSales Invoice` si on si.name = sii.parent
 		left join `tabItem` itm on itm.name = sii.item_code
@@ -281,7 +340,8 @@ def get_sales(filters=None):
 	)
 
 	columns = [
-		{"label": _("Item Code"), "fieldname": "item_code", "fieldtype": "Link"},
+		{"label": _("ID"), "fieldname": "item_code", "fieldtype": "Link"},
+		{"label": _("Item Code"), "fieldname": "custom_id", "fieldtype": "Data"},
 		{"label": _("Description"), "fieldname": "item_name", "fieldtype": "Data"},
 		{"label": _("Brand"), "fieldname": "brand", "fieldtype": "Link"},
 		{"label": _("Date"), "fieldname": "date", "fieldtype": "Date"},
@@ -293,7 +353,7 @@ def get_sales(filters=None):
 		{"label": _("DO No."), "fieldname": "do_no", "fieldtype": "Link"},
 	]
 
-	return {"columns": columns, "data": data}
+	return {"columns": columns, "data": _clean_remarks(data)}
 
 
 # ---------------------------------------------------------------------------
@@ -318,17 +378,17 @@ def get_purchase(filters=None):
 	)
 	if conds:
 		where += " and " + conds
-	suppliers = _as_list(filters.get("supplier"))
-	if suppliers:
-		where += " and pi.supplier in %(suppliers)s"
-		params["suppliers"] = tuple(suppliers)
+	if filters.get("supplier"):
+		where += " and pi.supplier = %(supplier)s"
+		params["supplier"] = filters["supplier"]
 
 	data = frappe.db.sql(
 		f"""
-		select pii.item_code, pii.item_name, itm.brand, pi.posting_date as date,
+		select pii.item_code, itm.custom_id, pii.item_name, itm.brand, pi.posting_date as date,
 		       pii.qty, pii.uom as unit, pi.currency as ccy, pii.rate as price,
 		       pi.is_return as rtn, pi.supplier as supp, pi.name as purchase_no,
-		       pi.bill_no as supp_do_no
+		       pi.bill_no as supp_do_no,
+		       pi.supplier_name as party_name, pi.remarks
 		from `tabPurchase Invoice Item` pii
 		join `tabPurchase Invoice` pi on pi.name = pii.parent
 		left join `tabItem` itm on itm.name = pii.item_code
@@ -341,7 +401,8 @@ def get_purchase(filters=None):
 	)
 
 	columns = [
-		{"label": _("Item Code"), "fieldname": "item_code", "fieldtype": "Link"},
+		{"label": _("ID"), "fieldname": "item_code", "fieldtype": "Link"},
+		{"label": _("Item Code"), "fieldname": "custom_id", "fieldtype": "Data"},
 		{"label": _("Description"), "fieldname": "item_name", "fieldtype": "Data"},
 		{"label": _("Brand"), "fieldname": "brand", "fieldtype": "Link"},
 		{"label": _("Date"), "fieldname": "date", "fieldtype": "Date"},
@@ -355,7 +416,7 @@ def get_purchase(filters=None):
 		{"label": _("Supp DO No."), "fieldname": "supp_do_no", "fieldtype": "Data"},
 	]
 
-	return {"columns": columns, "data": data}
+	return {"columns": columns, "data": _clean_remarks(data)}
 
 
 # ---------------------------------------------------------------------------
@@ -379,13 +440,14 @@ def get_price_list(filters=None):
 		pluck="name",
 	)
 
-	# Item meta: description, brand, stock uom, hpp.
+	# Item meta: description, brand, stock uom.
 	items = frappe.get_all(
 		"Item",
 		filters={"item_code": ["in", item_codes]},
-		fields=["item_code", "item_name", "brand", "stock_uom", "valuation_rate"],
+		fields=["item_code", "custom_id", "item_name", "brand", "stock_uom"],
 	)
 	item_meta = {it.item_code: it for it in items}
+	hpp = _item_hpp(item_codes)
 
 	# Total stock per item (company leaf warehouses).
 	stock = {}
@@ -423,12 +485,13 @@ def get_price_list(filters=None):
 			meta = item_meta.get(p.item_code, {})
 			row = {
 				"item_code": p.item_code,
+				"custom_id": meta.get("custom_id"),
 				"item_name": meta.get("item_name"),
 				"brand": meta.get("brand"),
 				"ccy": p.currency,
 				"qty": stock.get(p.item_code, 0.0),
 				"unit": uom,
-				"hpp": flt(meta.get("valuation_rate")),
+				"hpp": hpp.get(p.item_code, 0.0),
 			}
 			for pl in selling_lists:
 				row[pl] = None
@@ -442,7 +505,8 @@ def get_price_list(filters=None):
 
 def _price_list_columns(selling_lists):
 	columns = [
-		{"label": _("Item Code"), "fieldname": "item_code", "fieldtype": "Link"},
+		{"label": _("ID"), "fieldname": "item_code", "fieldtype": "Link"},
+		{"label": _("Item Code"), "fieldname": "custom_id", "fieldtype": "Data"},
 		{"label": _("Description"), "fieldname": "item_name", "fieldtype": "Data"},
 		{"label": _("Brand"), "fieldname": "brand", "fieldtype": "Link"},
 		{"label": _("Ccy"), "fieldname": "ccy", "fieldtype": "Data"},
@@ -467,7 +531,7 @@ def get_item_detail(item_code):
 	item = frappe.db.get_value(
 		"Item",
 		item_code,
-		["item_code", "item_name", "stock_uom", "valuation_rate", "image"],
+		["item_code", "item_name", "stock_uom", "image"],
 		as_dict=True,
 	)
 	if not item:
@@ -529,5 +593,5 @@ def get_item_detail(item_code):
 		"uoms": list(uom_rows.values()),
 	}
 	if can_view_hpp():
-		detail["hpp"] = flt(item.valuation_rate)
+		detail["hpp"] = _item_hpp([item_code]).get(item_code, 0.0)
 	return detail

@@ -42,9 +42,9 @@ update_website_context = ["bp.storefront.app_shell.update_website_context"]
 
 # Fixtures
 # --------
-# "Hicom -" scripts belong to the cross-client access control (hicom16/scripts/hicom_access_control),
-# installed per site - keep them out of bp's fixtures.
-fixtures = [{"dt": "Client Script", "filters": [["name", "not like", "Hicom -%"]]}]
+# None. Client Scripts, Server Scripts, Custom Fields, Property Setters and Print Formats are built in the UI and
+# owned by the site (prod is the source of truth), so they can be changed in prod without a deploy. Exporting them
+# here would make `bench migrate` overwrite edits made in prod (decided by Bry, 2026-10-22).
 
 # include js, css files in header of web template
 # web_include_css = "/assets/bp/css/bp.css"
@@ -62,14 +62,14 @@ fixtures = [{"dt": "Client Script", "filters": [["name", "not like", "Hicom -%"]
 
 # include js in doctype views
 doctype_js = {
-	"Stock Entry": "public/js/stock_entry.js",
-	"Sales Invoice": ["public/js/sales_invoice.js", "public/js/update_stock_lock.js"],
-	"Purchase Invoice": ["public/js/purchase_invoice.js", "public/js/update_stock_lock.js"],
+	"Sales Invoice": "public/js/sales_invoice.js",
+	"Purchase Invoice": "public/js/purchase_invoice.js",
 	"Purchase Order": "public/js/purchase_order.js",
-	"POS Invoice": "public/js/update_stock_lock.js",
 	"Sales Order": "public/js/sales_order.js",
 	"Customer": "public/js/customer.js",
 }
+# The Update Stock lock, Stock Entry role rule and Sales Person <-> Sales Team sync moved to Client Scripts and Server
+# Scripts owned by the site (2026-11-16; sources in Client/BP/bp-dev/scripts/server_scripts and client_scripts).
 # doctype_list_js = {"doctype" : "public/js/doctype_list.js"}
 # doctype_tree_js = {"doctype" : "public/js/doctype_tree.js"}
 # doctype_calendar_js = {"doctype" : "public/js/doctype_calendar.js"}
@@ -100,11 +100,13 @@ doctype_js = {
 # ----------
 
 # add methods and filters to jinja environment
-# code128_svg: barcode of the invoice name on the Sales Invoice / Delivery Order prints (HT-42)
+# code128_svg: barcode of the invoice name on the Sales Invoice / Surat Jalan prints (HT-42)
+# qr_svg: QR of the invoice name on the Sales Invoice print (2026-11-14, replaces the Code 128 there)
 # bp_paginate / bp_item_line: lines per 9.5 x 5.5 in continuous-form page, one row per line, same prints
 jinja = {
 	"methods": [
 		"bp.utils.barcode.code128_svg",
+		"bp.utils.barcode.qr_svg",
 		"bp.utils.print_layout.bp_paginate",
 		"bp.utils.print_layout.bp_item_line",
 	],
@@ -115,14 +117,6 @@ jinja = {
 
 # before_install = "bp.install.before_install"
 # after_install = "bp.install.after_install"
-
-# Re-insert the Inquiry link into ERPNext's Selling and Buying sidebars after
-# their JSON is synced (see bp/setup/inquiry_sidebar.py).
-after_migrate = [
-	"bp.setup.inquiry_sidebar.add_inquiry_links",
-	"bp.setup.stock_mutation_sidebar.add_stock_mutation_links",
-	"bp.setup.invoice_kembali_sidebar.add_invoice_kembali_links",
-]
 
 # Uninstallation
 # ------------
@@ -185,39 +179,26 @@ after_migrate = [
 # }
 
 doc_events = {
+	# Moved to Server Scripts on the site (2026-11-16): Update Stock lock (SI, PI, POS Invoice), Update Stock 0 for an invoice
+	# made from a Surat Jalan, Sales Team from bp_sales_person, Active Invoice Limit, Mode of Payment on Payment Entry,
+	# Purchase Invoice Expense Head, Stock Entry role rule. Sources: Client/BP/bp-dev/scripts/server_scripts.
 	"Sales Invoice": {
 		"before_naming": "bp.overrides.sales_invoice.before_naming",
-		"validate": [
-			"bp.overrides.sales_invoice.validate",
-			"bp.overrides.update_stock_lock.validate",
-		],
 		"before_validate": "bp.overrides.sales_invoice.recalculate_cascading_discount",
-		"before_submit": "bp.overrides.sales_invoice.check_active_invoice_limit",
 		"before_print": "bp.overrides.sales_invoice.before_print",
 	},
 	"Purchase Invoice": {
 		"before_naming": "bp.overrides.purchase_invoice.before_naming",
-		"before_validate": [
-			"bp.overrides.purchase_invoice.before_validate",
-			"bp.utils.cascading_discount.recalculate_cascading_discount",
-		],
-		"validate": "bp.overrides.update_stock_lock.validate",
+		"before_validate": "bp.utils.cascading_discount.recalculate_cascading_discount",
 	},
 	"Purchase Order": {
 		"before_validate": "bp.utils.cascading_discount.recalculate_cascading_discount",
 	},
-	"POS Invoice": {
-		"validate": "bp.overrides.update_stock_lock.validate",
-	},
 	"Sales Order": {
 		"before_validate": "bp.overrides.sales_order.recalculate_cascading_discount",
 	},
-	"Payment Entry": {
-		"validate": "bp.overrides.payment_entry.validate",
-	},
 	"Stock Entry": {
 		"before_naming": "bp.overrides.stock_entry.before_naming",
-		"validate": "bp.overrides.stock_entry.validate",
 	},
 	"Customer": {
 		"autoname": "bp.overrides.naming.autoname",
@@ -232,7 +213,6 @@ doc_events = {
 # Custom tokens usable inside naming series patterns (frappe.model.naming).
 override_doctype_class = {
 	"Sales Invoice": "bp.overrides.sales_invoice.BPSalesInvoice",
-	"Journal Entry": "bp.overrides.journal_entry.BPJournalEntry",
 }
 
 naming_series_variables = {
@@ -276,6 +256,8 @@ naming_series_variables = {
 override_whitelisted_methods = {
 	"erpnext.stock.get_item_details.get_item_details": "bp.utils.last_purchase_price.get_item_details",
 	"erpnext.stock.get_item_details.apply_price_list": "bp.utils.last_purchase_price.apply_price_list",
+	# Role permission dialog on the User form: leave out DocTypes where the role only has Select
+	"frappe.core.doctype.user.user.get_perm_info": "bp.overrides.user.get_perm_info",
 }
 #
 # each overriding function accepts a `data` argument;
@@ -346,5 +328,3 @@ override_whitelisted_methods = {
 # ------------
 # List of apps whose translatable strings should be excluded from this app's translations.
 # ignore_translatable_strings_from = []
-
-
