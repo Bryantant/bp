@@ -170,6 +170,7 @@ class ImportND6Sales(ND6Batch):
 							"price_list_rate": b["price_list_rate"],
 							"custom_discount1_percentage": b["discount1_percentage"],
 							"custom_discount2_percentage": b["discount2_percentage"],
+							"custom_discount2_amount": b["discount2_amount"],
 							"rate": b["rate"],
 							"warehouse": cfg.warehouse,
 							**income,

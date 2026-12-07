@@ -238,7 +238,7 @@ def choose_uom(qty_pcs, case_factor):
 def unsupported_sales(row):
 	"""Reasons a sales line cannot be imported as is (fields that were always 0 in BP's data)."""
 	reasons = []
-	for field in ("lineDiscount1", "lineDiscount4", "lineDiscount5", "discount1", "discount2", "discount3"):
+	for field in ("lineDiscount1", "lineDiscount5", "discount1", "discount2", "discount3"):
 		if num(row.get(field)):
 			reasons.append(f"{field} terisi")
 	for field in ("tax1", "tax2", "tax3"):
@@ -254,8 +254,8 @@ def unsupported_sales(row):
 def sales_line(row, case_factor):
 	"""ERP line for one ND6 sales line, or None when it carries no goods.
 
-	Returns uom, qty, conversion_factor, price_list_rate, the two cascading discount percentages, the rate the bp
-	cascading discount will compute, the ERP amount and the amount ND6 itself computes.
+	Returns uom, qty, conversion_factor, price_list_rate, the cascading discount fields (see line_discounts), the rate
+	the bp cascading discount will compute, the ERP amount and the amount ND6 itself computes.
 	"""
 	qty_pcs = num(row["qtySold"])
 	if not qty_pcs:
@@ -263,9 +263,41 @@ def sales_line(row, case_factor):
 	uom, qty, factor = choose_uom(qty_pcs, case_factor)
 	price_case = num(row["sellingPrice"])
 	price_list_rate = round2(price_case * factor / case_factor) if case_factor else price_case
-	d1, d2 = num(row.get("lineDiscount2")), num(row.get("lineDiscount3"))
-	rate = cascade(price_list_rate, d1, d2)
-	nd_amount = qty_pcs / case_factor * price_case * (1 - d1 / 100) * (1 - d2 / 100) if case_factor else 0
+	gross_nd_amount = qty_pcs / case_factor * price_case if case_factor else 0
+	return priced_line(row, uom, qty, factor, price_list_rate, gross_nd_amount)
+
+
+def return_line(row, case_factor):
+	"""ERP line for one ND6 sales return line (Export Retur Penjualan), always in PCS, or None when it carries no goods.
+
+	Same price and discounts as a sales line (sellingPrice per case, lineDiscount2, 3 and 4 percent). PCS keeps the
+	return rate at or under the rate of the invoice it returns, which ERPNext checks.
+	"""
+	qty_pcs = num(row["qtyReturn"])
+	if not qty_pcs:
+		return None
+	price_case = num(row["sellingPrice"])
+	price_list_rate = round2(price_case / case_factor) if case_factor else price_case
+	return priced_line(
+		row, STOCK_UOM, qty_pcs, 1.0, price_list_rate, qty_pcs / case_factor * price_case if case_factor else 0
+	)
+
+
+def line_discounts(row):
+	"""ND6 line discounts 2, 3 and 4 in percent, applied one after the other.
+
+	lineDiscount2 and lineDiscount3 go to Discount 1 % and Discount 2 % of the bp cascading discount. That discount
+	has no third percent, so lineDiscount4 (first seen 7 Dec 2026, I261200207: 15, 2.5, 4.78) goes to Discount 2
+	Amount: the rupiah per unit that the percent takes off the rate left after the first two steps, which is the
+	same step the bp cascading discount runs last.
+	"""
+	return num(row.get("lineDiscount2")), num(row.get("lineDiscount3")), num(row.get("lineDiscount4"))
+
+
+def priced_line(row, uom, qty, factor, price_list_rate, gross_nd_amount):
+	"""Shared tail of sales_line and return_line: discounts, rate, ERP amount and ND6 amount for one line."""
+	d1, d2, d3 = line_discounts(row)
+	rate, discount2_amount = cascade(price_list_rate, d1, d2, d3)
 	return {
 		"uom": uom,
 		"qty": qty,
@@ -273,38 +305,11 @@ def sales_line(row, case_factor):
 		"price_list_rate": price_list_rate,
 		"discount1_percentage": d1,
 		"discount2_percentage": d2,
+		"discount2_amount": discount2_amount,
 		"rate": rate,
 		"amount": round2(qty * rate),
-		"nd_amount": nd_amount,
-		"max_rounding": max_rounding(qty),
-	}
-
-
-def return_line(row, case_factor):
-	"""ERP line for one ND6 sales return line (Export Retur Penjualan), always in PCS, or None when it carries no goods.
-
-	Same price and discounts as a sales line (sellingPrice per case, lineDiscount2 then lineDiscount3 percent). PCS
-	keeps the return rate at or under the rate of the invoice it returns, which ERPNext checks.
-	"""
-	qty_pcs = num(row["qtyReturn"])
-	if not qty_pcs:
-		return None
-	price_case = num(row["sellingPrice"])
-	price_list_rate = round2(price_case / case_factor) if case_factor else price_case
-	d1, d2 = num(row.get("lineDiscount2")), num(row.get("lineDiscount3"))
-	rate = cascade(price_list_rate, d1, d2)
-	nd_amount = qty_pcs / case_factor * price_case * (1 - d1 / 100) * (1 - d2 / 100) if case_factor else 0
-	return {
-		"uom": STOCK_UOM,
-		"qty": qty_pcs,
-		"conversion_factor": 1.0,
-		"price_list_rate": price_list_rate,
-		"discount1_percentage": d1,
-		"discount2_percentage": d2,
-		"rate": rate,
-		"amount": round2(qty_pcs * rate),
-		"nd_amount": nd_amount,
-		"max_rounding": max_rounding(qty_pcs),
+		"nd_amount": gross_nd_amount * (1 - d1 / 100) * (1 - d2 / 100) * (1 - d3 / 100),
+		"max_rounding": max_rounding(qty, steps=2 if d3 else 1),
 	}
 
 
@@ -348,22 +353,26 @@ def purchase_line(row, case_factor):
 	}
 
 
-def max_rounding(qty):
+def max_rounding(qty, steps=1):
 	"""Largest difference rounding the rate to 2 decimals can make on a line (half a cent per unit, plus the
 	rounding of the amount itself). A document whose ERP total is off ND6 by no more than the sum of these is off
-	only by rounding (Nov GRN261100249: 25 lines, Rp 2.74).
+	only by rounding (Nov GRN261100249: 25 lines, Rp 2.74). `steps` counts the rounded discount amounts per unit
+	beyond the first: a third ND6 discount adds one more half cent per unit.
 	"""
-	return abs(qty) * 0.005 + 0.005
+	return abs(qty) * 0.005 * steps + 0.005
 
 
-def cascade(price_list_rate, discount1_percentage, discount2_percentage):
-	"""Rate after Discount 1 % then Discount 2 %, each step rounded to 2 decimals.
+def cascade(price_list_rate, discount1_percentage, discount2_percentage, discount3_percentage=0):
+	"""(rate, Discount 2 Amount) after Discount 1 %, Discount 2 % and a third percent, each step rounded to 2 decimals.
 
 	The same steps as bp.utils.cascading_discount.calculate_cascading_discount (which the Sales Invoice runs on
-	save), repeated here without frappe so the estimate can be checked before any document exists.
+	save), repeated here without frappe so the estimate can be checked before any document exists. The third percent
+	becomes Discount 2 Amount, the rupiah it takes off the rate left after Discount 2 % (0 when there is none).
 	"""
 	price = round2(price_list_rate * (1 - discount1_percentage / 100))
-	return round2(price * (1 - discount2_percentage / 100))
+	price = round2(price * (1 - discount2_percentage / 100))
+	amount = round2(price * discount3_percentage / 100)
+	return round2(max(price - amount, 0)), amount
 
 
 def round2(value):

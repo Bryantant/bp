@@ -121,6 +121,45 @@ class TestND6Lines(FrappeTestCase):
 		row["tax1"] = "11"
 		self.assertEqual(len(nd6.unsupported_sales(row)), 2)
 
+	def test_third_discount_goes_to_discount_2_amount(self):
+		# I261200207 (7 Dec 2026): CARNATION 12608313, 320 PCS = 20 CTN of 16, 423855 per case, less 15%, 2.5%, 4.78%
+		row = self._sales_row(320, 15.0, 2.5)
+		row["sellingPrice"] = "423855.00"
+		row["lineDiscount4"] = "4.78"
+		self.assertEqual(nd6.unsupported_sales(row), [])
+		line = nd6.sales_line(row, case_factor=16)
+		self.assertEqual((line["uom"], line["qty"]), ("CTN", 20))
+		self.assertEqual((line["discount1_percentage"], line["discount2_percentage"]), (15, 2.5))
+		# 423855 less 15% = 360276.75, less 2.5% = 351269.83, 4.78% of that = 16790.70
+		self.assertEqual(line["discount2_amount"], 16790.7)
+		self.assertEqual(line["rate"], 334479.13)
+		self.assertAlmostEqual(line["nd_amount"], 6689582.67, delta=0.01)
+		self.assertLessEqual(abs(line["amount"] - line["nd_amount"]), line["max_rounding"])
+		# the bp cascading discount the Sales Invoice runs on save gives the same rate
+		from bp.utils.cascading_discount import calculate_cascading_discount
+
+		result = calculate_cascading_discount(423855, 15, 0, 2.5, line["discount2_amount"])
+		self.assertEqual(result["rate"], line["rate"])
+
+	def test_return_takes_the_third_discount_too(self):
+		row = {
+			"qtyReturn": "16",
+			"sellingPrice": "423855.00",
+			"lineDiscount2": "15.0",
+			"lineDiscount3": "2.5",
+			"lineDiscount4": "4.78",
+		}
+		line = nd6.return_line(row, case_factor=16)
+		self.assertEqual((line["uom"], line["qty"]), ("PCS", 16))
+		self.assertGreater(line["discount2_amount"], 0)
+		self.assertLessEqual(abs(line["amount"] - line["nd_amount"]), line["max_rounding"])
+
+	def test_lines_without_a_third_discount_are_unchanged(self):
+		line = nd6.sales_line(self._sales_row(6000, 3.0, 1.0), case_factor=30)
+		self.assertEqual(line["discount2_amount"], 0)
+		self.assertEqual(line["rate"], 254393.07)
+		self.assertAlmostEqual(line["max_rounding"], nd6.max_rounding(200))
+
 	def test_purchase_discount_is_rupiah_for_the_line(self):
 		# GRN261100246: 1600 PCS, 8 per case, 391350 per case, less Rp 4,774,720 = Rp 73,495,280 (PI-26110050)
 		row = {"qtyPurchase": "1600", "buyingPrice": "391350.00", "lineDiscount1": "4774720.00", "qtyFreeGood": "0"}
