@@ -16,11 +16,12 @@ create(cfg, rows, new_rows).
 import frappe
 from frappe import _
 from frappe.model.document import Document
-from frappe.utils import flt
+from frappe.utils import cstr, flt, strip_html
 
 from bp.utils.nd6_site import read_file, require, settings
 
 INLINE_LIMIT = 30  # more new documents than this are created in a background job
+JOB_STATUS_LENGTH = 140  # job_status is a Data field: varchar(140)
 STATUS_ORDER = {"Ditahan": 0, "Baru": 1, "Berubah di ND6": 2, "Sudah ada": 3, "Dilewati": 4}
 
 
@@ -118,6 +119,14 @@ def create_documents_job(doctype, name):
 		frappe.db.commit()
 	except Exception as e:
 		frappe.db.rollback()
-		doc.db_set("job_status", f"Gagal, tidak ada dokumen dibuat: {str(e)[:120]}")
-		frappe.db.commit()
 		frappe.log_error(title=f"{doctype} {name} gagal")
+		doc.db_set("job_status", failure_status(e))
+		frappe.db.commit()
+
+
+def failure_status(error):
+	"""Status Proses of a failed job: plain text that fits the field. ERPNext errors carry HTML (bold, item links).
+	Before 2026-12-09 the message was cut before the prefix and with its HTML, so it did not fit, the save failed and
+	the batch stayed "Berjalan" (IND6SI-2026-00008, 2026-12-08)."""
+	text = " ".join(strip_html(cstr(error)).split())
+	return f"Gagal, tidak ada dokumen dibuat: {text}"[:JOB_STATUS_LENGTH]
