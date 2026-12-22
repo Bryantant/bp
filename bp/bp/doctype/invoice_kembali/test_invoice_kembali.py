@@ -86,9 +86,86 @@ class TestInvoiceKembali(unittest.TestCase):
 		ret = frappe.db.get_value("Sales Invoice", {"docstatus": 1, "is_return": 1}, "name")
 		if ret:
 			self.assertIn("return", resolve_invoice(ret)["error"])
-		cancelled = frappe.db.get_value("Sales Invoice", {"docstatus": 2}, "name")
+		amended = frappe.get_all("Sales Invoice", {"amended_from": ["is", "set"]}, pluck="amended_from")
+		cancelled = frappe.db.get_value("Sales Invoice", {"docstatus": 2, "name": ["not in", amended or [""]]}, "name")
 		if cancelled:
 			self.assertIn("cancelled", resolve_invoice(cancelled)["error"])
+
+	def _amended_pair(self):
+		"""(cancelled invoice, its submitted replacement), replacement tracked, not returned, never printed."""
+		for new in frappe.get_all(
+			"Sales Invoice",
+			filters={
+				"docstatus": 1,
+				"is_return": 0,
+				"bp_invoice_kembali": 0,
+				"custom_nd_invoice_no": ["is", "not set"],
+				"amended_from": ["is", "set"],
+			},
+			fields=["name", "amended_from", "company"],
+		):
+			if frappe.db.get_value("Sales Invoice", new.amended_from, "docstatus") == 2:
+				frappe.db.delete("BP Invoice Print Log", {"sales_invoice": new.name})  # rolled back
+				return new.amended_from, new.name, new.company
+		self.skipTest("needs an amended Sales Invoice not yet returned")
+
+	def _log_print(self, name, event_type="Printed"):
+		frappe.get_doc(
+			{
+				"doctype": "BP Invoice Print Log",
+				"sales_invoice": name,
+				"event_type": event_type,
+				"user": "Administrator",
+				"timestamp": frappe.utils.now_datetime(),
+			}
+		).insert(ignore_permissions=True)
+
+	def test_old_paper_counts_for_unprinted_replacement(self):
+		old, new, company = self._amended_pair()
+		self._log_print(new, "Blocked")  # not a print
+		row = resolve_invoice(old, company)
+		self.assertEqual((row.get("sales_invoice"), row.get("replaces")), (new, old))
+		self.assertNotIn("replaces", resolve_invoice(new, company))
+
+	def test_old_paper_is_rejected_once_replacement_is_printed(self):
+		old, new, company = self._amended_pair()
+		self._log_print(new)
+		self.assertIn("Scan kertas yang baru", resolve_invoice(old, company)["error"])
+		self.assertEqual(resolve_invoice(new, company)["sales_invoice"], new)
+
+	def test_old_paper_with_draft_replacement(self):
+		old, new, company = self._amended_pair()
+		frappe.db.set_value("Sales Invoice", new, "docstatus", 0)
+		self.assertIn("belum di-Submit", resolve_invoice(old, company)["error"])
+
+	def test_old_paper_of_returned_replacement(self):
+		old, new, company = self._amended_pair()
+		_new([new], company).insert().submit()
+		self.assertIn("already returned", resolve_invoice(old, company)["error"])
+
+	def test_amended_twice_resolves_to_the_last(self):
+		old, middle, company = self._amended_pair()
+		last = next(i.name for i in self.invoices if i.name not in (old, middle))
+		frappe.db.set_value("Sales Invoice", middle, "docstatus", 2)
+		frappe.db.set_value("Sales Invoice", last, "amended_from", middle)
+		frappe.db.delete("BP Invoice Print Log", {"sales_invoice": last})
+		self.assertEqual(resolve_invoice(old)["sales_invoice"], last)
+
+	def test_cancel_clears_mark_carried_over_by_amend(self):
+		_old, new, _company = self._amended_pair()
+		name = next(i.name for i in self.invoices if i.name != new)
+		doc = _new([name], self.company).insert()
+		doc.submit()
+		mark = frappe.db.get_value(
+			"Sales Invoice", name, ["bp_invoice_kembali", "bp_kembali_at", "bp_kembali_by", "bp_kembali_ref"], as_dict=True
+		)
+		frappe.db.set_value("Sales Invoice", new, mark)  # what Amend does
+
+		doc.cancel()  # LinkExistsError while `new` still points here
+		for si in (name, new):
+			self.assertEqual(
+				frappe.db.get_value("Sales Invoice", si, ["docstatus", "bp_invoice_kembali", "bp_kembali_ref"]), (1, 0, None)
+			)
 
 	def test_find_by_legacy_number(self):
 		row = frappe.db.get_value(

@@ -54,14 +54,14 @@ class InvoiceKembali(Document):
 			)
 
 	def on_cancel(self):
-		for row in self.invoices:
-			if frappe.db.get_value("Sales Invoice", row.sales_invoice, "bp_kembali_ref") == self.name:
-				frappe.db.set_value(
-					"Sales Invoice",
-					row.sales_invoice,
-					{"bp_invoice_kembali": 0, "bp_kembali_at": None, "bp_kembali_by": None, "bp_kembali_ref": None},
-					update_modified=False,
-				)
+		# By reference, not by row: Amend copies the mark to the new invoice, which is
+		# in no row here, and one submitted invoice still linked blocks the cancel.
+		frappe.db.set_value(
+			"Sales Invoice",
+			{"bp_kembali_ref": self.name},
+			{"bp_invoice_kembali": 0, "bp_kembali_at": None, "bp_kembali_by": None, "bp_kembali_ref": None},
+			update_modified=False,
+		)
 
 
 def invoice_error(si, current=None):
@@ -109,18 +109,52 @@ def find_invoice(value):
 	return frappe.db.get_value("Sales Invoice", {"custom_legacy_no": value.upper(), "docstatus": 1}, "name")
 
 
+def latest_version(name):
+	"""The last invoice in the Amend chain of a cancelled invoice, else the name itself."""
+	seen = {name}
+	while frappe.db.get_value("Sales Invoice", name, "docstatus") == 2:
+		successor = frappe.db.get_value(
+			"Sales Invoice", {"amended_from": name}, "name", order_by="creation desc"
+		)
+		if not successor or successor in seen:
+			break
+		seen.add(successor)
+		name = successor
+	return name
+
+
+def replaced_error(old, si):
+	"""Why the paper of the amended invoice `old` cannot stand for its replacement, or None."""
+	if si.docstatus == 0:
+		return _("{0} sudah diganti {1}, tetapi {1} belum di-Submit.").format(old, si.name)
+	if frappe.db.exists("BP Invoice Print Log", {"sales_invoice": si.name, "event_type": "Printed"}):
+		return _("{0} sudah diganti {1}. Scan kertas yang baru ({1}).").format(old, si.name)
+	return None
+
+
 @frappe.whitelist()
 def resolve_invoice(value, company=None, current=None):
 	"""Called by the Scan Invoice field: the row values for the scanned invoice,
-	or {"error": message} when it cannot be added."""
+	or {"error": message} when it cannot be added.
+
+	A print made before an Amend carries the cancelled number. It counts for the
+	replacement as long as that one was never printed itself ("replaces" then holds
+	the scanned number); after a new print only the new paper counts."""
 	frappe.has_permission("Invoice Kembali", "write", throw=True)
-	name = find_invoice(value)
+	scanned = find_invoice(value)
+	name = latest_version(scanned) if scanned else None
 	si = frappe.db.get_value("Sales Invoice", name, SI_FIELDS, as_dict=True) if name else None
 	if not si:
 		return {"error": _("Sales Invoice {0} not found.").format(frappe.bold(value))}
+	replaced = name != scanned
 	error = invoice_error(si, current)
+	if replaced and (not error or si.docstatus == 0):
+		error = replaced_error(scanned, si)
 	if not error and company and si.company != company:
 		error = _("Sales Invoice {0} belongs to company {1}.").format(si.name, si.company)
 	if error:
 		return {"error": error}
-	return {"sales_invoice": si.name, "scanned_at": now_datetime(), **row_values(si)}
+	values = {"sales_invoice": si.name, "scanned_at": now_datetime(), **row_values(si)}
+	if replaced:
+		values["replaces"] = scanned
+	return values
