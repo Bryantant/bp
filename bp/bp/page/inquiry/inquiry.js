@@ -111,7 +111,7 @@ bp.Inquiry = class Inquiry {
 		});
 		this.fields.item = this.page.add_field({
 			fieldtype: 'MultiSelectList', fieldname: 'item', label: __('Item'),
-			get_data: (txt) => frappe.db.get_link_options('Item', txt),
+			get_data: (txt) => this.item_options(txt),
 		});
 		this.fields.description = this.page.add_field({
 			fieldtype: 'Data', fieldname: 'description', label: __('Description'),
@@ -160,6 +160,13 @@ bp.Inquiry = class Inquiry {
 				this.run_active_tab();
 			}
 		});
+	}
+
+	// Items of the chosen company only. A failed search shows no rows instead of loading forever.
+	item_options(txt) {
+		return frappe
+			.xcall('bp.bp.page.inquiry.inquiry.get_item_options', { txt, company: this.fields.company.get_value() })
+			.catch(() => []);
 	}
 
 	uses_filter(fieldname) {
@@ -265,6 +272,10 @@ bp.Inquiry = class Inquiry {
 
 	render(message) {
 		message = message || {};
+		// A blank Company means the user's own company: show which one it was.
+		if (message.company && !this.fields.company.get_value()) {
+			this.fields.company.set_value(message.company);
+		}
 		const data = message.data || [];
 		if (!data.length) {
 			this.clear_results(__('No records found.'));

@@ -10,6 +10,11 @@ dynamic columns (warehouses, price lists) generically.
 
 Every tab shows one company: the Company filter, or the user's default company. Users with
 a User Permission on Company cannot pick another one; one on Territory limits the Sales tab.
+A User Permission on Warehouse limits the warehouse columns and the stock totals; HPP stays the
+average of the whole company. Items with "Restrict to Companies" show only for their Allowed
+Companies. The Sales and Purchase tabs list the invoices of the company itself, so they need no
+such filter. The payload also has ``company``, so the page can show which company a blank
+filter gave.
 
 Column objects are ``{"label", "fieldname", "fieldtype"}``; every row in
 ``data`` is a dict keyed by ``fieldname``. Sales and Purchase rows also carry
@@ -18,7 +23,9 @@ for the selected row, like the old program.
 """
 
 import frappe
+from erpnext.stock.doctype.company_restriction.company_restriction import get_blocked_masters
 from frappe import _
+from frappe.desk.search import search_link
 from frappe.utils import add_months, flt, getdate, nowdate
 
 from bp.utils.user_scope import allowed_docs, resolve_company
@@ -81,13 +88,15 @@ def _item_groups_with_descendants(item_groups):
 
 
 def _leaf_warehouses(company):
-	"""Non-group, enabled warehouses of the company, ordered for stable columns."""
-	return frappe.get_all(
-		"Warehouse",
-		filters={"company": company, "is_group": 0, "disabled": 0},
-		order_by="name",
-		pluck="name",
-	)
+	"""Non-group, enabled warehouses of the company the user may see, ordered for stable columns.
+
+	A User Permission on a group warehouse counts for the warehouses below it.
+	"""
+	filters = {"company": company, "is_group": 0, "disabled": 0}
+	allowed = allowed_docs("Warehouse", "Bin")
+	if allowed:
+		filters["name"] = ("in", allowed)
+	return frappe.get_all("Warehouse", filters=filters, order_by="name", pluck="name")
 
 
 def _item_conditions(filters, alias):
@@ -126,17 +135,40 @@ def _item_conditions(filters, alias):
 	return " and ".join(conds), params
 
 
-def _matching_item_codes(filters):
-	"""Item codes matching the item/group filters (enabled items only)."""
+def _matching_items(filters, company):
+	"""Enabled items matching the item/group filters that ``company`` may use, capped at ITEM_LIMIT."""
 	conds, params = _item_conditions(filters, "it")
-	params["limit"] = ITEM_LIMIT
-	where = "it.disabled = 0"
+	params.update({"limit": ITEM_LIMIT, "company": company})
+	where = """it.disabled = 0
+		and (it.restrict_to_companies = 0 or exists (
+			select 1 from `tabCompany Restriction` cr
+			where cr.parenttype = 'Item' and cr.parentfield = 'allowed_companies'
+				and cr.parent = it.name and cr.company = %(company)s
+		))"""
 	if conds:
 		where += " and " + conds
-	return frappe.db.sql_list(
-		f"select it.item_code from `tabItem` it where {where} order by it.item_code limit %(limit)s",
+	return frappe.db.sql(
+		f"""
+		select it.item_code, it.custom_id, it.item_name, it.brand, it.stock_uom
+		from `tabItem` it
+		where {where}
+		order by it.item_code
+		limit %(limit)s
+		""",
 		params,
+		as_dict=True,
 	)
+
+
+@frappe.whitelist()
+def get_item_options(txt="", company=None):
+	"""Choices of the Item filter: what the user may read, minus items of other companies."""
+	company = resolve_company(company, "Bin")
+	options = search_link("Item", txt or "", page_length=0)
+	if not options:
+		return []
+	blocked = set(get_blocked_masters("Item", [o["value"] for o in options], [company]))
+	return [o for o in options if o["value"] not in blocked]
 
 
 # ---------------------------------------------------------------------------
@@ -185,23 +217,7 @@ def get_balance(filters=None):
 
 	# Resolve the matching items first (capped) so the Bin join never truncates an item's
 	# warehouse rows mid-pivot when filters are broad / empty.
-	conds, params = _item_conditions(filters, "it")
-	where = "it.disabled = 0"
-	if conds:
-		where += " and " + conds
-	params["limit"] = ITEM_LIMIT
-
-	items = frappe.db.sql(
-		f"""
-		select it.item_code, it.custom_id, it.item_name, it.brand, it.stock_uom
-		from `tabItem` it
-		where {where}
-		order by it.item_code
-		limit %(limit)s
-		""",
-		params,
-		as_dict=True,
-	)
+	items = _matching_items(filters, company)
 
 	hpp = _item_hpp([it.item_code for it in items], company)
 	by_item = {}
@@ -249,7 +265,7 @@ def get_balance(filters=None):
 		{"label": _("HPP"), "fieldname": "hpp", "fieldtype": "Currency"},
 	]
 
-	return _strip_hpp({"columns": columns, "data": list(by_item.values())})
+	return _strip_hpp({"company": company, "columns": columns, "data": list(by_item.values())})
 
 
 def _item_hpp(item_codes, company):
@@ -359,7 +375,7 @@ def get_sales(filters=None):
 		{"label": _("DO No."), "fieldname": "do_no", "fieldtype": "Link"},
 	]
 
-	return {"columns": columns, "data": _clean_remarks(data)}
+	return {"company": params["company"], "columns": columns, "data": _clean_remarks(data)}
 
 
 # ---------------------------------------------------------------------------
@@ -424,7 +440,7 @@ def get_purchase(filters=None):
 		{"label": _("Supp DO No."), "fieldname": "supp_do_no", "fieldtype": "Data"},
 	]
 
-	return {"columns": columns, "data": _clean_remarks(data)}
+	return {"company": params["company"], "columns": columns, "data": _clean_remarks(data)}
 
 
 # ---------------------------------------------------------------------------
@@ -437,9 +453,10 @@ def get_price_list(filters=None):
 	company = resolve_company(filters.get("company"), "Bin")
 	warehouses = _leaf_warehouses(company)
 
-	item_codes = _matching_item_codes(filters)
+	item_meta = {it.item_code: it for it in _matching_items(filters, company)}
+	item_codes = list(item_meta)
 	if not item_codes:
-		return _strip_hpp({"columns": _price_list_columns([]), "data": []})
+		return _strip_hpp({"company": company, "columns": _price_list_columns([]), "data": []})
 
 	selling_lists = frappe.get_all(
 		"Price List",
@@ -448,16 +465,9 @@ def get_price_list(filters=None):
 		pluck="name",
 	)
 
-	# Item meta: description, brand, stock uom.
-	items = frappe.get_all(
-		"Item",
-		filters={"item_code": ["in", item_codes]},
-		fields=["item_code", "custom_id", "item_name", "brand", "stock_uom"],
-	)
-	item_meta = {it.item_code: it for it in items}
 	hpp = _item_hpp(item_codes, company)
 
-	# Total stock per item (company leaf warehouses).
+	# Total stock per item (company leaf warehouses the user may see).
 	stock = {}
 	if warehouses:
 		bins = frappe.db.sql(
@@ -508,7 +518,9 @@ def get_price_list(filters=None):
 			row["ccy"] = p.currency
 		row[p.price_list] = flt(p.price_list_rate)
 
-	return _strip_hpp({"columns": _price_list_columns(selling_lists), "data": list(by_key.values())})
+	return _strip_hpp(
+		{"company": company, "columns": _price_list_columns(selling_lists), "data": list(by_key.values())}
+	)
 
 
 def _price_list_columns(selling_lists):
@@ -534,6 +546,9 @@ def _price_list_columns(selling_lists):
 def get_item_detail(item_code, company=None):
 	"""Detail panel for a single item: image, meta, and a per-UOM pack/price table."""
 	if not item_code:
+		return {}
+	company = resolve_company(company, "Bin")
+	if get_blocked_masters("Item", [item_code], [company]):
 		return {}
 
 	item = frappe.db.get_value(
@@ -601,6 +616,5 @@ def get_item_detail(item_code, company=None):
 		"uoms": list(uom_rows.values()),
 	}
 	if can_view_hpp():
-		company = resolve_company(company, "Bin")
 		detail["hpp"] = _item_hpp([item_code], company).get(item_code, 0.0)
 	return detail

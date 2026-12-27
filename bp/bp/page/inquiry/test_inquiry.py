@@ -1,10 +1,23 @@
 # Copyright (c) 2026, BP and contributors
 # For license information, please see license.txt
 
+from unittest import SkipTest
+from unittest.mock import patch
+
 import frappe
 from frappe.tests import IntegrationTestCase, UnitTestCase
 
-from bp.bp.page.inquiry.inquiry import _clean_remarks, _item_conditions, _item_hpp
+from bp.bp.page.inquiry import inquiry
+from bp.bp.page.inquiry.inquiry import (
+	_clean_remarks,
+	_item_conditions,
+	_item_hpp,
+	_leaf_warehouses,
+	get_balance,
+	get_item_detail,
+	get_item_options,
+	get_price_list,
+)
 
 
 class TestInquiryDescriptionFilter(UnitTestCase):
@@ -110,3 +123,68 @@ class TestInquiryHpp(IntegrationTestCase):
 		self._bin("_T-HPP-6", self.whs[0], 10, 100)
 		self._bin("_T-HPP-6", other[0], 10, 900)
 		self.assertAlmostEqual(_item_hpp(["_T-HPP-6"], self.company)["_T-HPP-6"], 100.0)
+
+
+class TestInquiryRestrictedItems(IntegrationTestCase):
+	"""An item with Restrict to Companies shows only for its Allowed Companies."""
+
+	@classmethod
+	def setUpClass(cls):
+		super().setUpClass()
+		companies = frappe.get_all("Company", pluck="name", order_by="creation", limit=2)
+		if len(companies) < 2:
+			raise SkipTest("needs two companies")
+		cls.own, cls.other = companies
+		cls._item("_T-RST-SHARED")
+		cls._item("_T-RST-OTHER", cls.other)
+
+	@staticmethod
+	def _item(code, company=None):
+		doc = {
+			"doctype": "Item",
+			"item_code": code,
+			"item_name": code,
+			"item_group": frappe.get_all("Item Group", filters={"is_group": 0}, pluck="name", limit=1)[0],
+			"stock_uom": "Nos",
+			"is_stock_item": 1,
+		}
+		if company:
+			doc.update({"restrict_to_companies": 1, "allowed_companies": [{"company": company}]})
+		frappe.get_doc(doc).insert(ignore_permissions=True)
+		price_list = frappe.get_all("Price List", {"selling": 1, "enabled": 1}, pluck="name", limit=1)[0]
+		frappe.get_doc(
+			{"doctype": "Item Price", "item_code": code, "price_list": price_list, "price_list_rate": 10}
+		).insert(ignore_permissions=True)
+
+	def _codes(self, method, company):
+		return {r["item_code"] for r in method({"company": company, "description": "_T-RST"})["data"]}
+
+	def test_tabs_leave_out_items_of_another_company(self):
+		for method in (get_balance, get_price_list):
+			self.assertEqual(self._codes(method, self.own), {"_T-RST-SHARED"})
+			self.assertEqual(self._codes(method, self.other), {"_T-RST-SHARED", "_T-RST-OTHER"})
+
+	def test_blank_company_is_one_company_and_is_reported(self):
+		result = get_balance({"description": "_T-RST"})
+		self.assertTrue(result["company"])
+		self.assertEqual(
+			{r["item_code"] for r in result["data"]}, self._codes(get_balance, result["company"])
+		)
+
+	def test_detail_and_item_filter(self):
+		self.assertEqual(get_item_detail("_T-RST-OTHER", self.own), {})
+		self.assertEqual(get_item_detail("_T-RST-OTHER", self.other)["item_code"], "_T-RST-OTHER")
+		for company, expected in (
+			(self.own, {"_T-RST-SHARED"}),
+			(self.other, {"_T-RST-SHARED", "_T-RST-OTHER"}),
+		):
+			self.assertEqual({o["value"] for o in get_item_options("_T-RST", company)}, expected)
+
+
+class TestInquiryWarehouseLimit(IntegrationTestCase):
+	def test_only_allowed_warehouses_of_the_company(self):
+		company = frappe.get_all("Company", pluck="name", order_by="creation", limit=1)[0]
+		every = _leaf_warehouses(company)
+		self.assertGreater(len(every), 1, "needs two leaf warehouses")
+		with patch.object(inquiry, "allowed_docs", return_value=[every[0]]):
+			self.assertEqual(_leaf_warehouses(company), [every[0]])
