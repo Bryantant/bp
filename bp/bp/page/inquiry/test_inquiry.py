@@ -42,7 +42,10 @@ class TestInquiryHpp(IntegrationTestCase):
 	"""HPP is read from Bin: stock transactions never update Item.valuation_rate."""
 
 	def setUp(self):
-		self.whs = frappe.get_all("Warehouse", filters={"is_group": 0}, pluck="name", limit=2)
+		self.company = frappe.get_all("Company", pluck="name", order_by="creation", limit=1)[0]
+		self.whs = frappe.get_all(
+			"Warehouse", filters={"is_group": 0, "company": self.company}, pluck="name", limit=2
+		)
 		self.assertEqual(len(self.whs), 2, "needs two leaf warehouses")
 
 	def _item(self, code, valuation_rate=0):
@@ -75,13 +78,13 @@ class TestInquiryHpp(IntegrationTestCase):
 		self._bin("_T-HPP-1", self.whs[0], 10, 100)
 		self._bin("_T-HPP-1", self.whs[1], 30, 200)
 		# (10 * 100 + 30 * 200) / 40
-		self.assertAlmostEqual(_item_hpp(["_T-HPP-1"])["_T-HPP-1"], 175.0)
+		self.assertAlmostEqual(_item_hpp(["_T-HPP-1"], self.company)["_T-HPP-1"], 175.0)
 
 	def test_empty_bin_does_not_dilute_the_average(self):
 		self._item("_T-HPP-2")
 		self._bin("_T-HPP-2", self.whs[0], 10, 100)
 		self._bin("_T-HPP-2", self.whs[1], 0, 900)
-		self.assertAlmostEqual(_item_hpp(["_T-HPP-2"])["_T-HPP-2"], 100.0)
+		self.assertAlmostEqual(_item_hpp(["_T-HPP-2"], self.company)["_T-HPP-2"], 100.0)
 
 	def test_no_stock_falls_back_to_bin_rate_then_item_rate(self):
 		self._item("_T-HPP-3")
@@ -89,10 +92,21 @@ class TestInquiryHpp(IntegrationTestCase):
 		self._bin("_T-HPP-3", self.whs[1], 0, 300)
 		self._item("_T-HPP-4", valuation_rate=55)
 		self._item("_T-HPP-5")
-		hpp = _item_hpp(["_T-HPP-3", "_T-HPP-4", "_T-HPP-5"])
+		hpp = _item_hpp(["_T-HPP-3", "_T-HPP-4", "_T-HPP-5"], self.company)
 		self.assertAlmostEqual(hpp["_T-HPP-3"], 200.0)
 		self.assertAlmostEqual(hpp["_T-HPP-4"], 55.0)
 		self.assertEqual(hpp["_T-HPP-5"], 0)
 
 	def test_no_items_no_query(self):
-		self.assertEqual(_item_hpp([]), {})
+		self.assertEqual(_item_hpp([], self.company), {})
+
+	def test_stock_of_another_company_is_left_out(self):
+		other = frappe.get_all(
+			"Warehouse", filters={"is_group": 0, "company": ("!=", self.company)}, pluck="name", limit=1
+		)
+		if not other:
+			self.skipTest("needs a second company with a warehouse")
+		self._item("_T-HPP-6")
+		self._bin("_T-HPP-6", self.whs[0], 10, 100)
+		self._bin("_T-HPP-6", other[0], 10, 900)
+		self.assertAlmostEqual(_item_hpp(["_T-HPP-6"], self.company)["_T-HPP-6"], 100.0)

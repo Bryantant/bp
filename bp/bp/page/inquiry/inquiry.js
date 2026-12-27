@@ -101,6 +101,10 @@ bp.Inquiry = class Inquiry {
 
 	make_filters() {
 		this.fields = {};
+		this.fields.company = this.page.add_field({
+			fieldtype: 'Link', fieldname: 'company', label: __('Company'), options: 'Company',
+			default: frappe.defaults.get_user_default('Company'),
+		});
 		this.fields.item_group = this.page.add_field({
 			fieldtype: 'MultiSelectList', fieldname: 'item_group', label: __('Item Group'),
 			get_data: (txt) => frappe.db.get_link_options('Item Group', txt),
@@ -388,7 +392,7 @@ bp.Inquiry = class Inquiry {
 	load_detail(item_code) {
 		frappe.call({
 			method: 'bp.bp.page.inquiry.inquiry.get_item_detail',
-			args: { item_code: item_code },
+			args: { item_code: item_code, company: this.fields.company.get_value() },
 			callback: (r) => this.render_detail(r.message),
 		});
 	}

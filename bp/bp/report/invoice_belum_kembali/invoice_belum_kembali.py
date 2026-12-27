@@ -6,11 +6,15 @@ Kembali form.
 Same invoices as the Invoice Kembali form tracks: submitted, not a return /
 credit note, not an ND invoice. From Date defaults to BP Settings > Invoice
 Kembali Start Date (go-live), so migrated invoices do not flood the list.
+
+Users with a User Permission on Company or Territory only see those invoices.
 """
 
 import frappe
 from frappe import _
 from frappe.utils import date_diff, getdate, today
+
+from bp.utils.user_scope import allowed_docs, check_company
 
 
 def execute(filters=None):
@@ -58,8 +62,18 @@ def data(filters):
 		.orderby(si.posting_date)
 		.orderby(si.name)
 	)
-	if filters.company:
-		q = q.where(si.company == filters.company)
+	check_company(filters.company, "Sales Invoice")
+	companies = [filters.company] if filters.company else allowed_docs("Company", "Sales Invoice")
+	if companies:
+		q = q.where(si.company.isin(companies))
+	territories = allowed_docs("Territory", "Sales Invoice")
+	if territories:
+		customer = frappe.qb.DocType("Customer")
+		q = q.where(
+			si.customer.isin(
+				frappe.qb.from_(customer).select(customer.name).where(customer.territory.isin(territories))
+			)
+		)
 	if filters.from_date:
 		q = q.where(si.posting_date >= filters.from_date)
 	if filters.to_date:

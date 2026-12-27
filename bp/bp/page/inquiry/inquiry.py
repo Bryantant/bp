@@ -8,16 +8,20 @@ Each whitelisted method takes a single JSON ``filters`` argument and returns a
 uniform ``{"columns": [...], "data": [...]}`` payload so the client can render
 dynamic columns (warehouses, price lists) generically.
 
+Every tab shows one company: the Company filter, or the user's default company. Users with
+a User Permission on Company cannot pick another one; one on Territory limits the Sales tab.
+
 Column objects are ``{"label", "fieldname", "fieldtype"}``; every row in
 ``data`` is a dict keyed by ``fieldname``. Sales and Purchase rows also carry
 ``party_name`` and ``remarks`` (no column): the page shows them below the table
 for the selected row, like the old program.
 """
 
-import erpnext
 import frappe
 from frappe import _
 from frappe.utils import add_months, flt, getdate, nowdate
+
+from bp.utils.user_scope import allowed_docs, resolve_company
 
 # Rows returned for the unbounded history tabs, as a safety net.
 HISTORY_LIMIT = 1000
@@ -51,13 +55,6 @@ def _clean_remarks(rows):
 		if (row.get("remarks") or "").strip() in placeholders:
 			row["remarks"] = None
 	return rows
-
-
-def _default_company():
-	company = erpnext.get_default_company()
-	if not company:
-		frappe.throw(_("No default company is configured. Set one in Global Defaults."))
-	return company
 
 
 def _item_groups_with_descendants(item_groups):
@@ -183,7 +180,7 @@ def get_context():
 def get_balance(filters=None):
 	filters = _parse_filters(filters)
 
-	company = _default_company()
+	company = resolve_company(filters.get("company"), "Bin")
 	warehouses = _leaf_warehouses(company)
 
 	# Resolve the matching items first (capped) so the Bin join never truncates an item's
@@ -206,7 +203,7 @@ def get_balance(filters=None):
 		as_dict=True,
 	)
 
-	hpp = _item_hpp([it.item_code for it in items])
+	hpp = _item_hpp([it.item_code for it in items], company)
 	by_item = {}
 	for it in items:
 		row = {
@@ -255,8 +252,10 @@ def get_balance(filters=None):
 	return _strip_hpp({"columns": columns, "data": list(by_item.values())})
 
 
-def _item_hpp(item_codes):
-	"""HPP per item code, in one query: cost comes from Bin, not from Item.valuation_rate.
+def _item_hpp(item_codes, company):
+	"""HPP per item code in the warehouses of ``company``, in one query.
+
+	Cost comes from Bin, not from Item.valuation_rate.
 
 	Stock transactions (Stock Reconciliation included) never update Item.valuation_rate, only
 	Bin. Weighted average over the bins that hold stock; an item without stock uses the plain
@@ -274,10 +273,11 @@ def _item_hpp(item_codes):
 			avg(case when b.valuation_rate > 0 then b.valuation_rate end) as bin_rate
 		from `tabItem` it
 		left join `tabBin` b on b.item_code = it.item_code
+			and b.warehouse in (select w.name from `tabWarehouse` w where w.company = %(company)s)
 		where it.item_code in %(items)s
 		group by it.item_code, it.valuation_rate
 		""",
-		{"items": item_codes},
+		{"items": item_codes, "company": company},
 		as_dict=True,
 	)
 	hpp = {}
@@ -310,10 +310,12 @@ def get_sales(filters=None):
 
 	conds, params = _item_conditions(filters, "sii")
 	params.update({"from_date": getdate(from_date), "to_date": getdate(to_date), "limit": HISTORY_LIMIT})
+	params["company"] = resolve_company(filters.get("company"), "Sales Invoice")
 
 	# Lines without an item (e.g. a credit note booked straight to an account) are not item history.
 	where = (
-		"si.docstatus = 1 and si.posting_date between %(from_date)s and %(to_date)s"
+		"si.docstatus = 1 and si.company = %(company)s"
+		" and si.posting_date between %(from_date)s and %(to_date)s"
 		" and ifnull(sii.item_code, '') != ''"
 	)
 	if conds:
@@ -321,6 +323,10 @@ def get_sales(filters=None):
 	if filters.get("customer"):
 		where += " and si.customer = %(customer)s"
 		params["customer"] = filters["customer"]
+	territories = allowed_docs("Territory", "Sales Invoice")
+	if territories:
+		where += " and si.customer in (select c.name from `tabCustomer` c where c.territory in %(territories)s)"
+		params["territories"] = tuple(territories)
 
 	data = frappe.db.sql(
 		f"""
@@ -370,10 +376,12 @@ def get_purchase(filters=None):
 
 	conds, params = _item_conditions(filters, "pii")
 	params.update({"from_date": getdate(from_date), "to_date": getdate(to_date), "limit": HISTORY_LIMIT})
+	params["company"] = resolve_company(filters.get("company"), "Purchase Invoice")
 
 	# Lines without an item (e.g. a credit note booked straight to an account) are not item history.
 	where = (
-		"pi.docstatus = 1 and pi.posting_date between %(from_date)s and %(to_date)s"
+		"pi.docstatus = 1 and pi.company = %(company)s"
+		" and pi.posting_date between %(from_date)s and %(to_date)s"
 		" and ifnull(pii.item_code, '') != ''"
 	)
 	if conds:
@@ -426,7 +434,7 @@ def get_purchase(filters=None):
 def get_price_list(filters=None):
 	filters = _parse_filters(filters)
 
-	company = _default_company()
+	company = resolve_company(filters.get("company"), "Bin")
 	warehouses = _leaf_warehouses(company)
 
 	item_codes = _matching_item_codes(filters)
@@ -447,7 +455,7 @@ def get_price_list(filters=None):
 		fields=["item_code", "custom_id", "item_name", "brand", "stock_uom"],
 	)
 	item_meta = {it.item_code: it for it in items}
-	hpp = _item_hpp(item_codes)
+	hpp = _item_hpp(item_codes, company)
 
 	# Total stock per item (company leaf warehouses).
 	stock = {}
@@ -523,7 +531,7 @@ def _price_list_columns(selling_lists):
 # Item detail subform (per-UOM pack + selling prices + image)
 # ---------------------------------------------------------------------------
 @frappe.whitelist()
-def get_item_detail(item_code):
+def get_item_detail(item_code, company=None):
 	"""Detail panel for a single item: image, meta, and a per-UOM pack/price table."""
 	if not item_code:
 		return {}
@@ -593,5 +601,6 @@ def get_item_detail(item_code):
 		"uoms": list(uom_rows.values()),
 	}
 	if can_view_hpp():
-		detail["hpp"] = _item_hpp([item_code]).get(item_code, 0.0)
+		company = resolve_company(company, "Bin")
+		detail["hpp"] = _item_hpp([item_code], company).get(item_code, 0.0)
 	return detail
