@@ -21,7 +21,7 @@ from bp.utils import nd6
 from bp.utils.nd6_batch import ND6Batch
 from bp.utils.nd6_site import company, item_map, salesman_map
 
-RETURN_TIME = "12:00:00"  # ND6 gives no times: after goods in (06:00), before goods out (18:00) on the same day
+RETURN_TIME = "12:00:00"  # ND6 gives no times: after goods in (06:00), before goods out (23:59) on the same day
 
 
 class ImportND6SalesReturn(ND6Batch):

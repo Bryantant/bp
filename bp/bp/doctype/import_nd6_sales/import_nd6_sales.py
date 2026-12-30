@@ -18,7 +18,9 @@ from bp.utils import nd6
 from bp.utils.nd6_batch import ND6Batch
 from bp.utils.nd6_site import company, item_map, salesman_map
 
-SALES_TIME = "18:00:00"  # ND6 gives no times: goods in (06:00) before goods out on the same day
+# ND6 gives no times, and manual returns carry their real entry time (often after 18:00), so sales go last in the day.
+# Not 23:59:59: Import ND6 Sales Return puts a same-day return 1 second after its invoice, still inside the day.
+SALES_TIME = "23:59:00"
 
 
 class ImportND6Sales(ND6Batch):

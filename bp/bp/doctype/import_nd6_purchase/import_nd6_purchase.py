@@ -15,7 +15,7 @@ from bp.utils import nd6
 from bp.utils.nd6_batch import ND6Batch
 from bp.utils.nd6_site import company, item_map
 
-PURCHASE_TIME = "06:00:00"  # ND6 gives no times: goods in before goods out (18:00) on the same day
+PURCHASE_TIME = "06:00:00"  # ND6 gives no times: goods in before goods out (23:59) on the same day
 
 
 class ImportND6Purchase(ND6Batch):
