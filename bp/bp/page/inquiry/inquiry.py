@@ -12,9 +12,10 @@ Every tab shows one company: the Company filter, or the user's default company. 
 a User Permission on Company cannot pick another one; one on Territory limits the Sales tab.
 A User Permission on Warehouse limits the warehouse columns and the stock totals; HPP stays the
 average of the whole company. Items with "Restrict to Companies" show only for their Allowed
-Companies. The Sales and Purchase tabs list the invoices of the company itself, so they need no
-such filter. The payload also has ``company``, so the page can show which company a blank
-filter gave.
+Companies. A user limited to some warehouses of the company sees only the items of that branch,
+unless "Show All Items" is ticked (see _branch_scope). The Sales and Purchase tabs list the
+invoices of the company itself, so they need no such filter. The payload also has ``company``, so
+the page can show which company a blank filter gave.
 
 Column objects are ``{"label", "fieldname", "fieldtype"}``; every row in
 ``data`` is a dict keyed by ``fieldname``. Sales and Purchase rows also carry
@@ -22,11 +23,13 @@ Column objects are ``{"label", "fieldname", "fieldtype"}``; every row in
 for the selected row, like the old program.
 """
 
+import re
+
 import frappe
 from erpnext.stock.doctype.company_restriction.company_restriction import get_blocked_masters
 from frappe import _
 from frappe.desk.search import search_link
-from frappe.utils import add_months, flt, getdate, nowdate
+from frappe.utils import add_months, cint, flt, getdate, nowdate
 
 from bp.utils.user_scope import allowed_docs, resolve_company
 
@@ -99,6 +102,32 @@ def _leaf_warehouses(company):
 	return frappe.get_all("Warehouse", filters=filters, order_by="name", pluck="name")
 
 
+def _branch_scope(company):
+	"""What makes an item one of the user's branch, or None when the user sees the whole company.
+
+	Branches share a company, so Restrict to Companies can't tell them apart. An item belongs to
+	the branch when it has a stock row in a warehouse the user may see, or an old code of that
+	branch: Item.custom_kode_lama holds "PREFIX:code, PREFIX:code" and the branch's warehouses are
+	named "PREFIX-...". Without any old code for those warehouses there is nothing to go by: no limit.
+	"""
+	if not allowed_docs("Warehouse", "Bin") or not frappe.db.has_column("Item", "custom_kode_lama"):
+		return None
+	warehouses = _leaf_warehouses(company)
+	total = frappe.db.count("Warehouse", {"company": company, "is_group": 0, "disabled": 0})
+	prefixes = sorted({m.group(1) for w in warehouses if (m := re.match(r"([A-Z0-9]+)-", w))})
+	if not prefixes or len(warehouses) == total:
+		return None
+	pattern = f"(^|[, \n])({'|'.join(prefixes)}):"
+	if not frappe.db.sql("select 1 from `tabItem` where custom_kode_lama regexp %s limit 1", (pattern,)):
+		return None
+	return {"branch_warehouses": tuple(warehouses), "branch_code": pattern}
+
+
+BRANCH_CONDITION = """(it.custom_kode_lama regexp %(branch_code)s or exists (
+	select 1 from `tabBin` bb where bb.item_code = it.name and bb.warehouse in %(branch_warehouses)s
+))"""
+
+
 def _item_conditions(filters, alias):
 	"""Build a parametrized WHERE fragment + params for the item filters.
 
@@ -136,7 +165,10 @@ def _item_conditions(filters, alias):
 
 
 def _matching_items(filters, company):
-	"""Enabled items matching the item/group filters that ``company`` may use, capped at ITEM_LIMIT."""
+	"""Enabled items matching the filters that ``company`` may use, capped at ITEM_LIMIT.
+
+	Only those of the user's branch, unless ``all_items`` is set.
+	"""
 	conds, params = _item_conditions(filters, "it")
 	params.update({"limit": ITEM_LIMIT, "company": company})
 	where = """it.disabled = 0
@@ -147,6 +179,10 @@ def _matching_items(filters, company):
 		))"""
 	if conds:
 		where += " and " + conds
+	branch = None if cint(filters.get("all_items")) else _branch_scope(company)
+	if branch:
+		where += " and " + BRANCH_CONDITION
+		params.update(branch)
 	return frappe.db.sql(
 		f"""
 		select it.item_code, it.custom_id, it.item_name, it.brand, it.stock_uom
@@ -161,14 +197,19 @@ def _matching_items(filters, company):
 
 
 @frappe.whitelist()
-def get_item_options(txt="", company=None):
-	"""Choices of the Item filter: what the user may read, minus items of other companies."""
+def get_item_options(txt="", company=None, all_items=0):
+	"""Choices of the Item filter: what the user may read, minus items of other companies and branches."""
 	company = resolve_company(company, "Bin")
 	options = search_link("Item", txt or "", page_length=0)
 	if not options:
 		return []
 	blocked = set(get_blocked_masters("Item", [o["value"] for o in options], [company]))
-	return [o for o in options if o["value"] not in blocked]
+	options = [o for o in options if o["value"] not in blocked]
+	branch = None if cint(all_items) else _branch_scope(company)
+	if branch:
+		own = set(frappe.db.sql_list(f"select it.name from `tabItem` it where {BRANCH_CONDITION}", branch))
+		options = [o for o in options if o["value"] in own]
+	return options
 
 
 # ---------------------------------------------------------------------------
@@ -202,7 +243,11 @@ def can_view_hpp(user=None):
 @frappe.whitelist()
 def get_context():
 	"""What the page needs before it draws its tabs."""
-	return {"show_purchase": can_view_purchase(), "show_hpp": can_view_hpp()}
+	return {
+		"show_purchase": can_view_purchase(),
+		"show_hpp": can_view_hpp(),
+		"branch_items": bool(_branch_scope(resolve_company(None, "Bin"))),
+	}
 
 
 # ---------------------------------------------------------------------------
@@ -341,7 +386,9 @@ def get_sales(filters=None):
 		params["customer"] = filters["customer"]
 	territories = allowed_docs("Territory", "Sales Invoice")
 	if territories:
-		where += " and si.customer in (select c.name from `tabCustomer` c where c.territory in %(territories)s)"
+		where += (
+			" and si.customer in (select c.name from `tabCustomer` c where c.territory in %(territories)s)"
+		)
 		params["territories"] = tuple(territories)
 
 	data = frappe.db.sql(

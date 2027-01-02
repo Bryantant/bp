@@ -47,7 +47,9 @@ class TestInquiryItemFilter(UnitTestCase):
 
 class TestInquiryRemarks(UnitTestCase):
 	def test_placeholder_is_blanked(self):
-		rows = _clean_remarks([{"remarks": "No Remarks"}, {"remarks": "DI JEMPUT PULAU MAS"}, {"remarks": None}])
+		rows = _clean_remarks(
+			[{"remarks": "No Remarks"}, {"remarks": "DI JEMPUT PULAU MAS"}, {"remarks": None}]
+		)
 		self.assertEqual([r["remarks"] for r in rows], [None, "DI JEMPUT PULAU MAS", None])
 
 
@@ -188,3 +190,59 @@ class TestInquiryWarehouseLimit(IntegrationTestCase):
 		self.assertGreater(len(every), 1, "needs two leaf warehouses")
 		with patch.object(inquiry, "allowed_docs", return_value=[every[0]]):
 			self.assertEqual(_leaf_warehouses(company), [every[0]])
+
+
+class TestInquiryBranchItems(IntegrationTestCase):
+	"""A user limited to some warehouses sees the items of that branch: old code or stock row."""
+
+	def setUp(self):
+		if not frappe.db.has_column("Item", "custom_kode_lama"):
+			self.skipTest("needs the field custom_kode_lama on Item")
+		self.company = frappe.get_all("Company", pluck="name", order_by="creation", limit=1)[0]
+		parent = frappe.get_all("Warehouse", {"company": self.company, "is_group": 1}, pluck="name", limit=1)
+		self.own, self.other = (
+			frappe.get_doc(
+				{
+					"doctype": "Warehouse",
+					"warehouse_name": f"{prefix}-GD",
+					"company": self.company,
+					"parent_warehouse": parent[0] if parent else None,
+				}
+			)
+			.insert(ignore_permissions=True)
+			.name
+			for prefix in ("TSTA", "TSTB")
+		)
+		for code, old in (
+			("_T-BRN-A", "TSTA:X-1"),
+			("_T-BRN-AB", "TSTB:X-2, TSTA:X-2"),
+			("_T-BRN-B", "TSTB:X-3"),
+			("_T-BRN-STOCK", "TSTB:X-4"),
+			("_T-BRN-LONGER", "XTSTA:X-5"),
+			("_T-BRN-NONE", None),
+		):
+			TestInquiryRestrictedItems._item(code)
+			frappe.db.set_value("Item", code, "custom_kode_lama", old)
+		frappe.get_doc({"doctype": "Bin", "item_code": "_T-BRN-STOCK", "warehouse": self.own}).insert(
+			ignore_permissions=True
+		)
+		self.every = {"_T-BRN-A", "_T-BRN-AB", "_T-BRN-B", "_T-BRN-STOCK", "_T-BRN-LONGER", "_T-BRN-NONE"}
+
+	def _codes(self, method, **filters):
+		rows = method({"company": self.company, "description": "_T-BRN", **filters})["data"]
+		return {r["item_code"] for r in rows}
+
+	def test_only_items_of_the_branch(self):
+		expected = {"_T-BRN-A", "_T-BRN-AB", "_T-BRN-STOCK"}
+		with patch.object(
+			inquiry, "allowed_docs", side_effect=lambda a, _d: [self.own] if a == "Warehouse" else []
+		):
+			for method in (get_balance, get_price_list):
+				self.assertEqual(self._codes(method), expected)
+				self.assertEqual(self._codes(method, all_items=1), self.every)
+			self.assertEqual({o["value"] for o in get_item_options("_T-BRN", self.company)}, expected)
+			self.assertEqual({o["value"] for o in get_item_options("_T-BRN", self.company, 1)}, self.every)
+
+	def test_no_warehouse_limit_shows_every_item(self):
+		with patch.object(inquiry, "allowed_docs", return_value=[]):
+			self.assertEqual(self._codes(get_balance), self.every)

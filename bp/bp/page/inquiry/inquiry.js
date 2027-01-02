@@ -28,6 +28,9 @@ const TAB_FILTERS = {
 };
 const ALL_TAB_FILTERS = ['customer', 'supplier', 'from_date', 'to_date'];
 
+// Tabs that list items, not invoice lines: only these can be limited to the user's branch.
+const ITEM_TABS = ['balance', 'price_list'];
+
 // Tabs whose rows are invoice lines: they show the invoice remark and the party below the table.
 const PARTY_LABEL = { sales: __('Customer'), purchase: __('Supplier') };
 
@@ -75,11 +78,14 @@ bp.Inquiry = class Inquiry {
 		this.clear_results();
 	}
 
-	// Hide the Purchase tab for users not listed in BP Settings > Inquiry Purchase Roles.
+	// Hide the Purchase tab for users not listed in BP Settings > Inquiry Purchase Roles, and
+	// offer "Show All Items" to users who see only the items of their branch.
 	apply_context() {
 		frappe.call({
 			method: 'bp.bp.page.inquiry.inquiry.get_context',
 			callback: (r) => {
+				this.branch_items = !!(r.message || {}).branch_items;
+				this.update_filters();
 				if ((r.message || {}).show_purchase) return;
 				this.tabs = this.tabs.filter((t) => t.key !== 'purchase');
 				this.$tabs.find('.nav-link[data-tab="purchase"]').closest('.nav-item').remove();
@@ -124,6 +130,10 @@ bp.Inquiry = class Inquiry {
 			get_data: (txt) => frappe.db.get_link_options('Brand', txt),
 		});
 
+		this.fields.all_items = this.page.add_field({
+			fieldtype: 'Check', fieldname: 'all_items', label: __('Show All Items'),
+		});
+
 		// Second row: filters that only apply to some tabs (see TAB_FILTERS).
 		$('<div class="inquiry-filter-break"></div>').appendTo(this.page.page_form);
 		this.fields.customer = this.page.add_field({
@@ -165,11 +175,16 @@ bp.Inquiry = class Inquiry {
 	// Items of the chosen company only. A failed search shows no rows instead of loading forever.
 	item_options(txt) {
 		return frappe
-			.xcall('bp.bp.page.inquiry.inquiry.get_item_options', { txt, company: this.fields.company.get_value() })
+			.xcall('bp.bp.page.inquiry.inquiry.get_item_options', {
+				txt,
+				company: this.fields.company.get_value(),
+				all_items: this.fields.all_items.get_value() ? 1 : 0,
+			})
 			.catch(() => []);
 	}
 
 	uses_filter(fieldname) {
+		if (fieldname === 'all_items') return !!this.branch_items && ITEM_TABS.includes(this.active_tab);
 		return !ALL_TAB_FILTERS.includes(fieldname)
 			|| (TAB_FILTERS[this.active_tab] || []).includes(fieldname);
 	}
