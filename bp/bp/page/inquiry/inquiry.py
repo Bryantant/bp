@@ -243,10 +243,12 @@ def can_view_hpp(user=None):
 @frappe.whitelist()
 def get_context():
 	"""What the page needs before it draws its tabs."""
+	# Any company the user may pick: the default one can be open while another is limited.
+	companies = allowed_docs("Company", "Bin") or frappe.get_all("Company", pluck="name")
 	return {
 		"show_purchase": can_view_purchase(),
 		"show_hpp": can_view_hpp(),
-		"branch_items": bool(_branch_scope(resolve_company(None, "Bin"))),
+		"branch_items": any(_branch_scope(company) for company in companies),
 	}
 
 

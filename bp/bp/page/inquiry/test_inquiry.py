@@ -209,7 +209,7 @@ class TestInquiryBranchItems(IntegrationTestCase):
 					"parent_warehouse": parent[0] if parent else None,
 				}
 			)
-			.insert(ignore_permissions=True)
+			.insert(ignore_permissions=True, ignore_mandatory=True)
 			.name
 			for prefix in ("TSTA", "TSTB")
 		)
