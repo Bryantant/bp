@@ -195,17 +195,19 @@ class TestInquiryWarehouseLimit(IntegrationTestCase):
 class TestInquiryBranchItems(IntegrationTestCase):
 	"""A user limited to some warehouses sees the items of that branch: old code or stock row."""
 
-	def setUp(self):
+	@classmethod
+	def setUpClass(cls):
+		super().setUpClass()
 		if not frappe.db.has_column("Item", "custom_kode_lama"):
-			self.skipTest("needs the field custom_kode_lama on Item")
-		self.company = frappe.get_all("Company", pluck="name", order_by="creation", limit=1)[0]
-		parent = frappe.get_all("Warehouse", {"company": self.company, "is_group": 1}, pluck="name", limit=1)
-		self.own, self.other = (
+			raise SkipTest("needs the field custom_kode_lama on Item")
+		cls.company = frappe.get_all("Company", pluck="name", order_by="creation", limit=1)[0]
+		parent = frappe.get_all("Warehouse", {"company": cls.company, "is_group": 1}, pluck="name", limit=1)
+		cls.own, cls.other = (
 			frappe.get_doc(
 				{
 					"doctype": "Warehouse",
 					"warehouse_name": f"{prefix}-GD",
-					"company": self.company,
+					"company": cls.company,
 					"parent_warehouse": parent[0] if parent else None,
 				}
 			)
@@ -223,10 +225,10 @@ class TestInquiryBranchItems(IntegrationTestCase):
 		):
 			TestInquiryRestrictedItems._item(code)
 			frappe.db.set_value("Item", code, "custom_kode_lama", old)
-		frappe.get_doc({"doctype": "Bin", "item_code": "_T-BRN-STOCK", "warehouse": self.own}).insert(
+		frappe.get_doc({"doctype": "Bin", "item_code": "_T-BRN-STOCK", "warehouse": cls.own}).insert(
 			ignore_permissions=True
 		)
-		self.every = {"_T-BRN-A", "_T-BRN-AB", "_T-BRN-B", "_T-BRN-STOCK", "_T-BRN-LONGER", "_T-BRN-NONE"}
+		cls.every = {"_T-BRN-A", "_T-BRN-AB", "_T-BRN-B", "_T-BRN-STOCK", "_T-BRN-LONGER", "_T-BRN-NONE"}
 
 	def _codes(self, method, **filters):
 		rows = method({"company": self.company, "description": "_T-BRN", **filters})["data"]
